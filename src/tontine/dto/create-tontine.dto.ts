@@ -99,6 +99,7 @@ export function createToConfigTontineDtoToConfigTontine(
     countPersonPerMovement,
     movementType,
     countMaxMember,
+    systemType,
   } = createConfigTontineDto;
   const configTontine = new ConfigTontine();
   configTontine.defaultLoanRate = defaultLoanRate;
@@ -108,6 +109,7 @@ export function createToConfigTontineDtoToConfigTontine(
   configTontine.countPersonPerMovement = countPersonPerMovement;
   configTontine.movementType = movementType;
   configTontine.countMaxMember = countMaxMember;
+  configTontine.systemType = systemType;
   return configTontine;
 }
 

@@ -19,6 +19,7 @@ import { Role } from 'src/authentification/entities/roles/roles.enum';
 import { RolesGuard } from 'src/authentification/entities/roles/roles.guard';
 import { TontineIdParam } from 'src/authentification/entities/roles/tontine-id-param.decorator';
 import { SkipTontineContext } from 'src/authentification/entities/roles/skip-tontine-context.decorator';
+import { UpdateDepositStatusDto } from './dto/update-deposit-status.dto';
 import { CreateDepositDto } from './dto/create-deposit.dto';
 import { GetDepositsQueryDto } from './dto/get-deposits-query.dto';
 import { CreateMeetingRapportDto } from './dto/create-meeting-rapport.dto';
@@ -36,6 +37,13 @@ import { isMemberOfTontine } from './utilities/service.helper';
 import { CreateMemberDto } from 'src/member/dto/create-member.dto';
 import { UpdateMemberRolesDto } from './dto/update-member-roles.dto';
 import { RestartTontineDto } from './dto/restart-tontine.dto';
+
+/** Président, vice-président et trésorier : mêmes droits que RolesGuard. */
+function canManageDeposits(roles: Role[] = []): boolean {
+  return [Role.PRESIDENT, Role.VICE_PRESIDENT, Role.ACCOUNT_MANAGER].some(
+    (role) => roles.includes(role),
+  );
+}
 
 @UseGuards(RolesGuard)
 @TontineIdParam('id')
@@ -328,16 +336,11 @@ export class TontineController {
     @Body() createDepositDto: CreateDepositDto,
     @Req() req: any
   ) {
-    const user = req.user;
-    let status: StatusDeposit = StatusDeposit.PENDING;
-    if (
-      user.role.find(
-        (role) => role === Role.PRESIDENT || role === Role.ACCOUNT_MANAGER
-      )
-    ) {
-      status = StatusDeposit.APPROVED;
-    }
-    return this.tontineService.createDeposit(+id, createDepositDto, status, user);
+    // Rôles dans cette tontine (RolesGuard), pas le rôle global du compte.
+    const status = canManageDeposits(req.tontineRoles)
+      ? StatusDeposit.APPROVED
+      : StatusDeposit.PENDING;
+    return this.tontineService.createDeposit(+id, createDepositDto, status, req.user);
   }
 
   @Patch(':id/deposit/:depositId')
@@ -348,7 +351,30 @@ export class TontineController {
     @Body() createDepositDto: CreateDepositDto,
     @Req() req: any
   ) {
-    return this.tontineService.updateDeposit(+id, +depositId, createDepositDto, req.user);
+    return this.tontineService.updateDeposit(
+      +id,
+      +depositId,
+      createDepositDto,
+      req.user,
+      canManageDeposits(req.tontineRoles),
+    );
+  }
+
+  /** Valider ou rejeter un versement. */
+  @Patch(':id/deposit/:depositId/status')
+  @Roles(Role.ACCOUNT_MANAGER)
+  updateDepositStatus(
+    @Param('id') id: string,
+    @Param('depositId') depositId: string,
+    @Body() dto: UpdateDepositStatusDto,
+    @Req() req: any,
+  ) {
+    return this.tontineService.updateDepositStatus(
+      +id,
+      +depositId,
+      dto.status,
+      req.user,
+    );
   }
 
   @Delete(':id/deposit/:depositId')

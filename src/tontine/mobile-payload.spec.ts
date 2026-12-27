@@ -64,6 +64,13 @@ describe("Réglages envoyés par l'application", () => {
     );
   });
 
+  it('garde le système choisi à la création', async () => {
+    const dto = await parseConfig(config);
+    expect(createToConfigTontineDtoToConfigTontine(dto).systemType).toBe(
+      'PART',
+    );
+  });
+
   it.each([
     ['sans taux', config],
     ['avec une liste vide', { ...config, rateMaps: [] }],

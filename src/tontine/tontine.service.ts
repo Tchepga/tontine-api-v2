@@ -950,6 +950,7 @@ export class TontineService {
     depositId: number,
     deposit: CreateDepositDto,
     user: User,
+    canManageDeposits: boolean,
   ) {
     await this.assertTontineWritable(id);
     const tontine = await this.assertIsMemberOfTontine(id, user.username);
@@ -958,10 +959,19 @@ export class TontineService {
       .getRepository(Deposit)
       .findOne({
         where: { id: depositId, cashFlow: { id: tontine.cashFlow.id } },
-        relations: ['author'],
+        relations: ['author', 'author.user'],
       });
     if (!depositFind) {
       throw new NotFoundException('Deposit not found');
+    }
+    if (!canManageDeposits) {
+      if (depositFind.author?.user?.username !== user.username) {
+        throw new ForbiddenException(
+          'Vous ne pouvez modifier que vos propres versements.',
+        );
+      }
+      // La validation revient au bureau.
+      deposit.status = StatusDeposit.PENDING;
     }
 
     if (deposit.amount && depositFind.amount !== deposit.amount) {
@@ -987,9 +997,7 @@ export class TontineService {
 
     const depositSaved = await this.dataSource.getRepository(Deposit).save(depositFind);
 
-    if (depositSaved.status === StatusDeposit.APPROVED) {
-      await this.recalculateCashflow(tontine.cashFlow.id);
-    }
+    await this.recalculateCashflow(tontine.cashFlow.id);
 
     this.notificationService.create({
       action: Action.UPDATE,
@@ -999,6 +1007,43 @@ export class TontineService {
       type: TypeNotification.DEPOSIT,
     },
       user
+    );
+
+    return depositSaved;
+  }
+
+  async updateDepositStatus(
+    id: number,
+    depositId: number,
+    status: StatusDeposit,
+    user: User,
+  ) {
+    await this.assertTontineWritable(id);
+    const tontine = await this.assertIsMemberOfTontine(id, user.username);
+
+    const deposit = await this.dataSource.getRepository(Deposit).findOne({
+      where: { id: depositId, cashFlow: { id: tontine.cashFlow.id } },
+      relations: ['author'],
+    });
+    if (!deposit) {
+      throw new NotFoundException('Deposit not found');
+    }
+
+    deposit.status = status;
+    const depositSaved = await this.dataSource
+      .getRepository(Deposit)
+      .save(deposit);
+    await this.recalculateCashflow(tontine.cashFlow.id);
+
+    this.notificationService.create(
+      {
+        action: Action.UPDATE,
+        depositId: depositSaved.id,
+        memberId: depositSaved.author.id,
+        tontineId: tontine.id,
+        type: TypeNotification.DEPOSIT,
+      },
+      user,
     );
 
     return depositSaved;
@@ -1025,6 +1070,7 @@ export class TontineService {
     const removedDepositId = deposit.id;
 
     await this.dataSource.getRepository(Deposit).remove(deposit);
+    await this.recalculateCashflow(tontine.cashFlow.id);
 
     this.notificationService.create({
       action: Action.DELETE,

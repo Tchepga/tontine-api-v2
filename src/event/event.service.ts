@@ -67,15 +67,18 @@ export class EventService {
       event.endDate = endDate;
     }
     if (participants) {
+      const memberIds = new Set(tontine.members.map((member) => member.id));
       for (const id of participants) {
-        const member = await this.dataSource
-          .getRepository(Member)
-          .findOne({ where: { id } });
-
-        if (member) {
-          event.participants.push(member);
+        // Seuls les membres de la tontine peuvent participer.
+        if (!memberIds.has(id)) {
+          throw new BadRequestException(
+            "Un participant n'est pas membre de cette tontine.",
+          );
         }
       }
+      event.participants = tontine.members.filter((member) =>
+        participants.includes(member.id),
+      );
     }
     event.tontine = tontine;
 

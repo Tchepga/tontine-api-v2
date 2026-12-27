@@ -1,6 +1,8 @@
 import {
+  IsArray,
   IsDateString,
   IsEnum,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -27,5 +29,8 @@ export class CreateEventDto {
   @IsOptional()
   endDate?: Date;
 
+  @IsOptional()
+  @IsArray()
+  @IsInt({ each: true, message: 'Les participants sont invalides' })
   participants?: number[];
 }
