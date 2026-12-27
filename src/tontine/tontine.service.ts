@@ -1104,6 +1104,9 @@ export class TontineService {
     }
 
     qb.orderBy('deposit.creationDate', 'DESC')
+      // Beaucoup de versements ont la même date : sans second tri, une page
+      // peut répéter ou sauter des lignes.
+      .addOrderBy('deposit.id', 'DESC')
       .skip((page - 1) * limit)
       .take(limit);
 

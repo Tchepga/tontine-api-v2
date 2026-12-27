@@ -28,6 +28,7 @@ describe('TontineService', () => {
     where: jest.fn().mockReturnThis(),
     andWhere: jest.fn().mockReturnThis(),
     orderBy: jest.fn().mockReturnThis(),
+    addOrderBy: jest.fn().mockReturnThis(),
     skip: jest.fn().mockReturnThis(),
     take: jest.fn().mockReturnThis(),
     getOne: jest.fn(),
@@ -748,6 +749,10 @@ describe('TontineService', () => {
       );
       expect(mockQueryBuilder.orderBy).toHaveBeenCalledWith(
         'deposit.creationDate',
+        'DESC',
+      );
+      expect(mockQueryBuilder.addOrderBy).toHaveBeenCalledWith(
+        'deposit.id',
         'DESC',
       );
       expect(mockQueryBuilder.skip).toHaveBeenCalledWith(0);
