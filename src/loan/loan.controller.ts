@@ -53,7 +53,13 @@ export class LoanController {
     @Body() updateLoanDto: UpdateLoanDto,
     @Req() req: any,
   ) {
-    return this.loanService.update(+id, updateLoanDto, req.tontineId);
+    return this.loanService.update(
+      +id,
+      updateLoanDto,
+      req.user,
+      req.tontineId,
+      req.tontineRoles,
+    );
   }
 
   @Delete(':id')
