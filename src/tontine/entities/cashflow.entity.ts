@@ -9,6 +9,10 @@ export class CashFlow {
   @Column()
   amount: number;
 
+  /** Solde reporté d'une tontine clôturée, à ajouter aux versements validés. */
+  @Column({ type: 'double', default: 0 })
+  openingBalance: number;
+
   @Column({ default: 'EUR' })
   currency: string;
 

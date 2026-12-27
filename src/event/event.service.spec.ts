@@ -223,23 +223,34 @@ describe('EventService', () => {
 
   describe('addParticipant', () => {
     it('should add participant to event', async () => {
+      const mockMember = { id: 2 };
       const mockEvent = {
         id: 1,
         participants: [],
         tontine: {
-          members: [{ user: { username: 'testuser' } }],
+          members: [{ id: 1, user: { username: 'testuser' } }, mockMember],
         },
       };
-      const mockMember = { id: 2 };
 
-      mockRepository.findOne
-        .mockResolvedValueOnce(mockEvent)
-        .mockResolvedValueOnce(mockMember);
+      mockRepository.findOne.mockResolvedValueOnce(mockEvent);
       mockRepository.save.mockImplementation((entity) => entity);
 
       const result = await service.addParticipant(1, 2, 'testuser');
 
       expect(result.participants).toContain(mockMember);
+    });
+
+    it('refuse une personne extérieure à la tontine', async () => {
+      mockRepository.findOne.mockResolvedValueOnce({
+        id: 1,
+        participants: [],
+        tontine: { members: [{ id: 1, user: { username: 'testuser' } }] },
+      });
+
+      await expect(service.addParticipant(1, 99, 'testuser')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(mockRepository.save).not.toHaveBeenCalled();
     });
 
     it('should throw error if event not found', async () => {

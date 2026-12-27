@@ -194,11 +194,11 @@ export class EventService {
 
     await this.tontineService.assertTontineWritable(event.tontine.id);
 
-    const member = await this.dataSource
-      .getRepository(Member)
-      .findOne({ where: { id: memberId } });
+    const member = event.tontine.members.find((m) => m.id === memberId);
     if (!member) {
-      throw new BadRequestException('Member not found');
+      throw new BadRequestException(
+        "Un participant n'est pas membre de cette tontine.",
+      );
     }
 
     event.participants.push(member);

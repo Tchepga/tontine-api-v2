@@ -13,6 +13,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import * as fs from 'fs';
+import { basename } from 'path';
 import { AuthentificationService } from 'src/authentification/authentification.service';
 import { Roles } from 'src/authentification/entities/roles/roles.decorator';
 import { Role } from 'src/authentification/entities/roles/roles.enum';
@@ -127,7 +128,7 @@ export class TontineController {
   }
 
   @Patch(':id')
-  @Roles(Role.TONTINARD)
+  @Roles(Role.PRESIDENT)
   update(@Param('id') id: string, @Body() updateTontineDto: UpdateTontineDto) {
     return this.tontineService.update(+id, updateTontineDto);
   }
@@ -217,10 +218,13 @@ export class TontineController {
     @Param('id') id: string,
     @Body() rapport: CreateMeetingRapportDto
   ) {
+    // Le nom vient du client : ne jamais le laisser désigner un autre fichier.
+    const originalName = basename(rapport.attachmentFilename ?? 'fichier');
+    rapport.attachmentFilename = undefined;
     if (rapport.attachment) {
       // Décode et sauvegarde le fichier
       //
-      const fileName = `${Date.now()}-${rapport.attachmentFilename}`;
+      const fileName = `${Date.now()}-${originalName}`;
       const filePath = `./${this.relativePathUploadFiles}${fileName}`;
 
       await fs.promises.writeFile(
@@ -272,11 +276,11 @@ export class TontineController {
       +rapportId,
       req.user.username,
     );
-    if (!rapport) {
+    if (!rapport?.attachmentFilename) {
       throw new NotFoundException('Rapport not found');
     }
     const file = fs.readFileSync(
-      `${this.relativePathUploadFiles}${rapport.attachmentFilename}`
+      `${this.relativePathUploadFiles}${basename(rapport.attachmentFilename)}`
     );
     return file;
   }

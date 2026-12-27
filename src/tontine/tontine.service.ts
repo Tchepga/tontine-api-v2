@@ -341,7 +341,8 @@ export class TontineService {
       const cashflow = new CashFlow();
       cashflow.currency = source.cashFlow.currency;
       cashflow.dividendes = 0;
-      cashflow.amount = carryOverCash ? reliquat : 0;
+      cashflow.openingBalance = carryOverCash ? reliquat : 0;
+      cashflow.amount = cashflow.openingBalance;
       const cashflowSaved = await queryRunner.manager.save(cashflow);
 
       const newTontine = new Tontine();
@@ -692,7 +693,9 @@ export class TontineService {
 
     return this.dataSource.getRepository(RapportMeeting).save({
       ...rapportMeeting,
-      ...rapport,
+      // La pièce jointe n'est enregistrée qu'à la création.
+      title: rapport.title,
+      content: rapport.content,
       updatedAt: new Date(),
     });
   }
@@ -792,7 +795,10 @@ export class TontineService {
 
     return this.dataSource.getRepository(Sanction).save({
       ...sanction,
-      ...sanctionDto,
+      type: sanctionDto.type ?? sanction.type,
+      description: sanctionDto.description ?? sanction.description,
+      startDate: sanctionDto.startDate ?? sanction.startDate,
+      endDate: sanctionDto.endDate ?? sanction.endDate,
     });
   }
 
@@ -835,21 +841,15 @@ export class TontineService {
     await this.assertTontineWritable(tontineId);
     const tontine = await this.assertIsMemberOfTontine(tontineId, user.username);
 
-    const member = await this.memberService.findOne(createDepositDto.memberId);
-    if (!member) {
-      throw new NotFoundException('Member not found');
+    const author = tontine.members.find(
+      (m) => m.id === createDepositDto.memberId,
+    );
+    if (!author) {
+      throw new NotFoundException("Ce membre n'appartient pas à cette tontine.");
     }
 
     const deposit = new Deposit();
     deposit.amount = createDepositDto.amount;
-    const author = await this.dataSource
-      .getRepository(Member)
-      .findOne({ where: { id: createDepositDto.memberId } });
-    if (!author) {
-      throw new NotFoundException(
-        'Author not found with this member id: ' + createDepositDto.memberId,
-      );
-    }
     deposit.author = author;
     deposit.creationDate = createDepositDto.creationDate
       ? new Date(createDepositDto.creationDate)
@@ -859,28 +859,12 @@ export class TontineService {
     deposit.cashFlow = tontine.cashFlow;
     deposit.currency = createDepositDto.currency;
 
-    // update cashflow
-    const cashflow = await this.dataSource
-      .getRepository(CashFlow)
-      .findOne({
-        where: { id: tontine.cashFlow.id },
-        relations: ['deposits']
-      });
-    if (!cashflow) {
-      throw new NotFoundException('Cashflow not found');
-    }
-    // Initialize deposits array if it doesn't exist
-    if (!cashflow.deposits) {
-      cashflow.deposits = [];
-    }
-
-    if (status === StatusDeposit.APPROVED) {
-      await this.updateCashflow(tontine.cashFlow.id, deposit.amount);
-    }
-
     const depositSaved = await this.dataSource
       .getRepository(Deposit)
       .save(deposit);
+    if (status === StatusDeposit.APPROVED) {
+      await this.recalculateCashflow(tontine.cashFlow.id);
+    }
 
     this.notificationService.create({
       action: Action.CREATE,
@@ -895,38 +879,7 @@ export class TontineService {
     return depositSaved;
   }
 
-
-  private async updateCashflow(cashFlowId: number, amount: number) {
-    const cashflow = await this.dataSource
-      .getRepository(CashFlow)
-      .findOne({
-        where: { id: cashFlowId },
-        relations: ['deposits']
-      });
-    if (!cashflow) {
-      throw new NotFoundException('Cashflow not found');
-    }
-
-    // Initialize deposits array if it doesn't exist
-    if (!cashflow.deposits) {
-      cashflow.deposits = [];
-    }
-
-    // add all deposit attached to this tontine
-    const deposits = await this.dataSource
-      .getRepository(Deposit)
-      .find({
-        where: { cashFlow: { id: cashFlowId } },
-        relations: ['cashFlow']
-      });
-    const totalDeposit = deposits
-      .filter((deposit) => deposit.status === StatusDeposit.APPROVED)
-      .reduce((acc, deposit) => acc + deposit.amount, 0);
-    cashflow.amount = totalDeposit + amount;
-    await this.dataSource.getRepository(CashFlow).save(cashflow);
-  }
-
-  /** Recalcule le cashflow à partir des dépôts APPROVED uniquement. */
+  /** Solde = report d'une tontine précédente + versements validés. */
   private async recalculateCashflow(cashFlowId: number) {
     const deposits = await this.dataSource.getRepository(Deposit).find({
       where: { cashFlow: { id: cashFlowId } },
@@ -941,7 +894,7 @@ export class TontineService {
     if (!cashflow) {
       throw new NotFoundException('Cashflow not found');
     }
-    cashflow.amount = totalDeposit;
+    cashflow.amount = (cashflow.openingBalance ?? 0) + totalDeposit;
     await this.dataSource.getRepository(CashFlow).save(cashflow);
   }
 

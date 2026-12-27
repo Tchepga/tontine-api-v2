@@ -233,10 +233,9 @@ describe('TontineService', () => {
       const mockTontine = {
         id: 1,
         cashFlow: { id: 1, amount: 1000 },
-        members: [{ user: { username: 'testuser' } }],
+        members: [{ id: 1, user: { username: 'testuser' } }],
       };
 
-      const mockMember = { id: 1 };
       const mockCashflow = { id: 1, amount: 1000, deposits: [] };
       const mockDeposit = {
         amount: 500,
@@ -248,7 +247,6 @@ describe('TontineService', () => {
       };
 
       mockQueryBuilder.getOne.mockResolvedValue(mockTontine);
-      mockMemberService.findOne.mockResolvedValue(mockMember);
       mockDataSource.getRepository.mockReturnValue({
         find: jest.fn().mockResolvedValue([]),
         findOne: jest.fn().mockResolvedValue(mockCashflow),
@@ -257,12 +255,6 @@ describe('TontineService', () => {
         delete: jest.fn(),
         createQueryBuilder: jest.fn().mockReturnValue(mockQueryBuilder),
       });
-      // Premier findOne = author (Member), suivants = CashFlow
-      mockDataSource
-        .getRepository()
-        .findOne.mockResolvedValueOnce(mockMember)
-        .mockResolvedValue(mockCashflow);
-
       const mockUser = {
         username: 'testuser',
         password: 'secret',
