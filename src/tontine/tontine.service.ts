@@ -41,6 +41,10 @@ import { Sanction } from './entities/sanction.entity';
 import { Tontine } from './entities/tontine.entity';
 import { StatusDeposit } from './enum/status-deposit';
 import { Action } from 'src/notification/utility/message-notification';
+import {
+  isTokenAccountActive,
+  TokenPayload,
+} from 'src/authentification/utility/session';
 import { NotificationService } from 'src/notification/notification.service';
 import { TypeNotification } from 'src/notification/enum/type-notification';
 import { SystemType } from './enum/system-type';
@@ -703,7 +707,7 @@ export class TontineService {
 
     const rapportMeeting = await this.dataSource
       .getRepository(RapportMeeting)
-      .findOne({ where: { id: rapportId } });
+      .findOne({ where: { id: rapportId, tontine: { id: tontineId } } });
     if (!rapportMeeting) {
       throw new HttpException('Rapport not found', 404);
     }
@@ -719,6 +723,16 @@ export class TontineService {
     });
   }
 
+  async getSanctions(id: number, username: string) {
+    await this.assertIsMemberOfTontine(id, username);
+    const sanctions = await this.dataSource.getRepository(Sanction).find({
+      where: { tontine: { id } },
+      relations: ['sanctionedMembers', 'sanctionedMembers.user'],
+      order: { id: 'DESC' },
+    });
+    return sanctions.map((sanction) => this.toSanctionResponse(sanction));
+  }
+
   async createSanction(tontineId: number, sanctionDto: CreateSanctionDto) {
     await this.assertTontineWritable(tontineId);
     const tontine = await this.findOne(tontineId);
@@ -726,7 +740,7 @@ export class TontineService {
       throw new NotFoundException('Tontine not found');
     }
 
-    const member = await this.memberService.findOne(sanctionDto.memberId);
+    const member = tontine.members.find((m) => m.id === sanctionDto.memberId);
     if (!member) {
       throw new NotFoundException('Member associated not found');
     }
@@ -738,10 +752,24 @@ export class TontineService {
     if (sanctionDto.endDate) {
       sanction.endDate = sanctionDto.endDate;
     }
-    sanction.gulty = member;
+    sanction.sanctionedMembers = [member];
     sanction.tontine = tontine;
 
-    return this.dataSource.getRepository(Sanction).save(sanction);
+    const saved = await this.dataSource.getRepository(Sanction).save(sanction);
+    return this.toSanctionResponse(saved);
+  }
+
+  /** L'application attend un seul membre, dans `gulty`. */
+  private toSanctionResponse(sanction: Sanction) {
+    const { id, type, description, startDate, endDate } = sanction;
+    return {
+      id,
+      type,
+      description,
+      startDate,
+      endDate,
+      gulty: sanction.sanctionedMembers?.[0] ?? null,
+    };
   }
 
   async updateSanction(
@@ -757,7 +785,7 @@ export class TontineService {
 
     const sanction = await this.dataSource
       .getRepository(Sanction)
-      .findOne({ where: { id: sanctionId } });
+      .findOne({ where: { id: sanctionId, tontine: { id } } });
     if (!sanction) {
       throw new NotFoundException('Sanction not found');
     }
@@ -777,7 +805,7 @@ export class TontineService {
 
     const sanction = await this.dataSource
       .getRepository(Sanction)
-      .findOne({ where: { id: sanctionId } });
+      .findOne({ where: { id: sanctionId, tontine: { id } } });
     if (!sanction) {
       throw new NotFoundException('Sanction not found');
     }
@@ -847,7 +875,7 @@ export class TontineService {
     }
 
     if (status === StatusDeposit.APPROVED) {
-      await this.updateCashflow(createDepositDto.cashFlowId, deposit.amount);
+      await this.updateCashflow(tontine.cashFlow.id, deposit.amount);
     }
 
     const depositSaved = await this.dataSource
@@ -928,7 +956,10 @@ export class TontineService {
 
     const depositFind = await this.dataSource
       .getRepository(Deposit)
-      .findOne({ where: { id: depositId } });
+      .findOne({
+        where: { id: depositId, cashFlow: { id: tontine.cashFlow.id } },
+        relations: ['author'],
+      });
     if (!depositFind) {
       throw new NotFoundException('Deposit not found');
     }
@@ -978,7 +1009,7 @@ export class TontineService {
     const tontine = await this.assertIsMemberOfTontine(id, user.username);
 
     const deposit = await this.dataSource.getRepository(Deposit).findOne({
-      where: { id: depositId },
+      where: { id: depositId, cashFlow: { id: tontine.cashFlow.id } },
       relations: ['author'],
     });
     if (!deposit) {
@@ -1103,7 +1134,10 @@ export class TontineService {
     }
     const config = await this.dataSource
       .getRepository(ConfigTontine)
-      .findOne({ where: { id: tontine.config.id } });
+      .findOne({
+        where: { id: tontine.config.id },
+        relations: ['rateMaps'],
+      });
     if (!config) {
       throw new NotFoundException('Config not found');
     }
@@ -1126,13 +1160,23 @@ export class TontineService {
       config.systemType = updateConfigDto.systemType;
     }
 
-    const rateMaps = updateConfigDto.rateMaps?.map((rateMap) => {
-      const rateMapEntity = new RateMap();
-      rateMapEntity.rate = rateMap.rate;
-      rateMapEntity.maxAmount = rateMap.maxAmount;
-      rateMapEntity.minAmount = rateMap.minAmount;
-      return rateMapEntity;
-    });
+    // L'application ne reçoit pas les taux enregistrés : sa liste ne contient
+    // que des ajouts. Une liste vide ou absente ne supprime donc rien.
+    const rateMaps = [...(config.rateMaps ?? [])];
+    for (const { rate, minAmount, maxAmount } of updateConfigDto.rateMaps ??
+      []) {
+      const exists = rateMaps.some(
+        (r) =>
+          r.rate === rate &&
+          r.minAmount === minAmount &&
+          r.maxAmount === maxAmount,
+      );
+      if (!exists) {
+        rateMaps.push(
+          Object.assign(new RateMap(), { rate, minAmount, maxAmount }),
+        );
+      }
+    }
     config.rateMaps = rateMaps;
 
     return this.dataSource.getRepository(ConfigTontine).save(config);
@@ -1176,6 +1220,11 @@ export class TontineService {
     }
 
     return tontine;
+  }
+
+  /** Faux si le compte du jeton a été supprimé. */
+  isTokenAccountActive(payload: TokenPayload): Promise<boolean> {
+    return isTokenAccountActive(this.dataSource, payload);
   }
 
   async getMemberRoles(
@@ -1316,7 +1365,7 @@ export class TontineService {
       throw new NotFoundException('Tontine not found');
     }
     const partOrder = await this.dataSource.getRepository(PartOrder).findOne({
-      where: { id: partOrderId },
+      where: { id: partOrderId, config: { id: tontine.config.id } },
     });
     if (!partOrder) {
       throw new NotFoundException('Part order not found');
@@ -1338,7 +1387,7 @@ export class TontineService {
       throw new NotFoundException('Tontine not found');
     }
     const partOrder = await this.dataSource.getRepository(PartOrder).findOne({
-      where: { id: partOrderId },
+      where: { id: partOrderId, config: { id: tontine.config.id } },
     });
     if (!partOrder) {
       throw new NotFoundException('Part order not found');

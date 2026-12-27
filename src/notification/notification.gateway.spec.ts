@@ -16,6 +16,7 @@ describe('NotificationGateway', () => {
             create: jest.fn(),
             findAll: jest.fn(),
             findFromTontine: jest.fn(),
+            isTokenAccountActive: jest.fn().mockResolvedValue(false),
           },
         },
         {
@@ -32,5 +33,22 @@ describe('NotificationGateway', () => {
 
   it('should be defined', () => {
     expect(gateway).toBeDefined();
+  });
+
+  it("déconnecte le jeton d'un compte supprimé", async () => {
+    (gateway as any).jwtService.verifyAsync.mockResolvedValue({
+      username: 'alice',
+      memberId: 1,
+    });
+    const client = {
+      handshake: { query: { token: 'old-token' } },
+      data: {} as any,
+      disconnect: jest.fn(),
+    };
+
+    await gateway.handleConnection(client as any);
+
+    expect(client.disconnect).toHaveBeenCalledWith(true);
+    expect(client.data.user).toBeUndefined();
   });
 });

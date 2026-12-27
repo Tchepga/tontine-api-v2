@@ -11,6 +11,7 @@ import { Role } from './roles.enum';
 import { ROLES_KEY } from './roles.decorator';
 import { IS_PUBLIC_KEY } from '../public.decorator';
 import { SKIP_TONTINE_CONTEXT_KEY } from './skip-tontine-context.decorator';
+import { TONTINE_ID_PARAM_KEY } from './tontine-id-param.decorator';
 import { JwtService } from '@nestjs/jwt';
 import { environment } from 'src/shared/config';
 import { TontineService } from 'src/tontine/tontine.service';
@@ -52,8 +53,18 @@ export class RolesGuard implements CanActivate {
       payload = await this.jwtService.verifyAsync(token, {
         secret: environment.jwtConfig.secret,
       });
+      // Un jeton de réinitialisation de mot de passe n'ouvre pas de session.
+      if (payload.purpose) {
+        throw new UnauthorizedException();
+      }
       request['user'] = payload;
     } catch {
+      throw new UnauthorizedException(
+        'Session expirée ou invalide. Veuillez vous reconnecter.',
+      );
+    }
+
+    if (!(await this.tontineService.isTokenAccountActive(payload))) {
       throw new UnauthorizedException(
         'Session expirée ou invalide. Veuillez vous reconnecter.',
       );
@@ -71,12 +82,18 @@ export class RolesGuard implements CanActivate {
       return true;
     }
 
-    // Préférer le header : sur /loan/:id, params.id est l'ID du prêt.
-    const tontineId =
-      request.headers['tontine-id'] ??
-      request.params.tontineId ??
-      request.params.id;
-    if (!tontineId) {
+    // L'URL désigne la ressource réellement modifiée : elle prime sur le header.
+    // Ailleurs (/loan/:id, /event/:id…), params.id n'est pas un ID de tontine.
+    const tontineIdParam = this.reflector.getAllAndOverride<string>(
+      TONTINE_ID_PARAM_KEY,
+      [context.getHandler(), context.getClass()],
+    );
+    const tontineId = Number(
+      (tontineIdParam ? request.params?.[tontineIdParam] : undefined) ??
+        request.params?.tontineId ??
+        request.headers['tontine-id'],
+    );
+    if (!Number.isInteger(tontineId) || tontineId <= 0) {
       throw new ForbiddenException(
         'Contexte tontine requis pour cette action (header tontine-id ou paramètre tontine).',
       );
@@ -84,7 +101,7 @@ export class RolesGuard implements CanActivate {
 
     const memberRoles = await this.tontineService.getMemberRoles(
       payload.username,
-      +tontineId,
+      tontineId,
     );
 
     if (!memberRoles?.length) {
@@ -97,6 +114,10 @@ export class RolesGuard implements CanActivate {
     if (!this.isRoleMatchOrHigher(requiredRoles, userRoles)) {
       throw new ForbiddenException(this.buildForbiddenMessage(requiredRoles));
     }
+
+    // Contexte vérifié, à utiliser par les contrôleurs.
+    request['tontineId'] = tontineId;
+    request['tontineRoles'] = userRoles;
 
     return true;
   }

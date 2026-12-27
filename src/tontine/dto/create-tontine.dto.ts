@@ -1,4 +1,5 @@
 import {
+  IsArray,
   IsIn,
   IsNotEmpty,
   IsNotEmptyObject,
@@ -14,6 +15,22 @@ import { ConfigTontine } from '../entities/config-tontine.entity';
 import { Type } from 'class-transformer';
 import { SystemType } from '../enum/system-type';
 
+export class RateMapDto {
+  /** Envoyé par l'application, ignoré à l'enregistrement. */
+  @IsOptional()
+  @IsNumber()
+  id?: number;
+
+  @IsNumber()
+  rate: number;
+
+  @IsNumber()
+  maxAmount: number;
+
+  @IsNumber()
+  minAmount: number;
+}
+
 export class CreateConfigTontineDto {
   @IsNumber()
   defaultLoanRate: number | undefined;
@@ -28,6 +45,8 @@ export class CreateConfigTontineDto {
   })
   loopPeriod: 'DAILY' | 'WEEKLY' | 'MONTHLY';
 
+  @IsOptional()
+  @IsNumber()
   minLoanAmount: number | undefined;
 
   @IsNumber()
@@ -36,6 +55,10 @@ export class CreateConfigTontineDto {
   @IsString()
   movementType: 'ROTATIVE' | 'CUMULATIVE' | undefined;
 
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => RateMapDto)
   rateMaps: RateMapDto[] | undefined;
 
   @IsNumber()
@@ -44,17 +67,6 @@ export class CreateConfigTontineDto {
   @IsEnum(SystemType)
   systemType: SystemType;
 
-}
-
-export class RateMapDto {
-  @IsNumber()
-  rate: number;
-
-  @IsNumber()
-  maxAmount: number;
-
-  @IsNumber()
-  minAmount: number;
 }
 
 export class CreateTontineDto {
@@ -86,6 +98,7 @@ export function createToConfigTontineDtoToConfigTontine(
     minLoanAmount,
     countPersonPerMovement,
     movementType,
+    countMaxMember,
   } = createConfigTontineDto;
   const configTontine = new ConfigTontine();
   configTontine.defaultLoanRate = defaultLoanRate;
@@ -94,6 +107,7 @@ export function createToConfigTontineDtoToConfigTontine(
   configTontine.minLoanAmount = minLoanAmount;
   configTontine.countPersonPerMovement = countPersonPerMovement;
   configTontine.movementType = movementType;
+  configTontine.countMaxMember = countMaxMember;
   return configTontine;
 }
 

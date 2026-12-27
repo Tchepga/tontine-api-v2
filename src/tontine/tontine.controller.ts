@@ -17,6 +17,7 @@ import { AuthentificationService } from 'src/authentification/authentification.s
 import { Roles } from 'src/authentification/entities/roles/roles.decorator';
 import { Role } from 'src/authentification/entities/roles/roles.enum';
 import { RolesGuard } from 'src/authentification/entities/roles/roles.guard';
+import { TontineIdParam } from 'src/authentification/entities/roles/tontine-id-param.decorator';
 import { SkipTontineContext } from 'src/authentification/entities/roles/skip-tontine-context.decorator';
 import { CreateDepositDto } from './dto/create-deposit.dto';
 import { GetDepositsQueryDto } from './dto/get-deposits-query.dto';
@@ -37,6 +38,7 @@ import { UpdateMemberRolesDto } from './dto/update-member-roles.dto';
 import { RestartTontineDto } from './dto/restart-tontine.dto';
 
 @UseGuards(RolesGuard)
+@TontineIdParam('id')
 @Controller('tontine')
 export class TontineController {
   private relativePathUploadFiles = 'upload/rapports/';
@@ -269,6 +271,12 @@ export class TontineController {
       `${this.relativePathUploadFiles}${rapport.attachmentFilename}`
     );
     return file;
+  }
+
+  @Get(':id/sanction')
+  @Roles(Role.TONTINARD)
+  getSanctions(@Param('id') id: string, @Req() req: any) {
+    return this.tontineService.getSanctions(+id, req.user.username);
   }
 
   @Post(':id/sanction')

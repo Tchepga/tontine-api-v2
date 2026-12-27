@@ -56,7 +56,7 @@ export class Member extends BasicEntity {
   @OneToMany(() => RapportMeeting, (rapport) => rapport.author)
   rapport: RapportMeeting[];
 
-  @ManyToMany(() => Sanction, (sanction) => sanction.gulty)
+  @ManyToMany(() => Sanction, (sanction) => sanction.sanctionedMembers)
   sanctions: Sanction[];
 
   @OneToMany(() => Deposit, (deposit) => deposit.author)

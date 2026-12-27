@@ -76,10 +76,13 @@ export class LoanService {
     });
   }
 
-  async findOne(id: number): Promise<Loan> {
+  async findOne(id: number, tontineId: number): Promise<Loan> {
     const loan = await this.dataSource
       .getRepository(Loan)
-      .findOne({ where: { id }, relations: ['tontine', 'author', 'author.user'] });
+      .findOne({
+        where: { id, tontine: { id: tontineId } },
+        relations: ['tontine', 'author', 'author.user'],
+      });
     if (!loan) {
       throw new BadRequestException('Loan not found');
     }
@@ -87,9 +90,13 @@ export class LoanService {
     return loan;
   }
 
-  async update(id: number, updateLoanDto: UpdateLoanDto): Promise<void> {
+  async update(
+    id: number,
+    updateLoanDto: UpdateLoanDto,
+    tontineId: number,
+  ): Promise<void> {
     const { amount, status, currency, voters } = updateLoanDto;
-    const loan = await this.findOne(id);
+    const loan = await this.findOne(id, tontineId);
     if (!loan) {
       throw new BadRequestException('Loan not found');
     }
@@ -121,8 +128,13 @@ export class LoanService {
     this.dataSource.getRepository(Loan).save(loan);
   }
 
-  async remove(id: number, user: User) {
-    const loan = await this.findOne(id);
+  async remove(
+    id: number,
+    user: User,
+    tontineId: number,
+    tontineRoles: Role[],
+  ) {
+    const loan = await this.findOne(id, tontineId);
     if (!loan) {
       throw new BadRequestException('Loan not found');
     }
@@ -130,9 +142,9 @@ export class LoanService {
     await this.tontineService.assertTontineWritable(loan.tontine.id);
 
     if (
-      !user.roles.includes(Role.PRESIDENT) &&
-      !user.roles.includes(Role.ACCOUNT_MANAGER) &&
-      loan.author.user.username !== user.username
+      !tontineRoles.includes(Role.PRESIDENT) &&
+      !tontineRoles.includes(Role.ACCOUNT_MANAGER) &&
+      loan.author?.user?.username !== user.username
     ) {
       throw new BadRequestException('You are not the author of this loan');
     }
@@ -140,8 +152,8 @@ export class LoanService {
     return this.dataSource.getRepository(Loan).delete(id);
   }
 
-  async vote(id: number, user: User) {
-    const loan = await this.findOne(id);
+  async vote(id: number, user: User, tontineId: number) {
+    const loan = await this.findOne(id, tontineId);
     if (!loan) {
       throw new BadRequestException('Loan not found');
     }

@@ -9,6 +9,7 @@ import { Role } from './roles.enum';
 import { ROLES_KEY } from './roles.decorator';
 import { IS_PUBLIC_KEY } from '../public.decorator';
 import { SKIP_TONTINE_CONTEXT_KEY } from './skip-tontine-context.decorator';
+import { TONTINE_ID_PARAM_KEY } from './tontine-id-param.decorator';
 import { RolesGuard } from './roles.guard';
 import { TontineService } from 'src/tontine/tontine.service';
 
@@ -34,6 +35,7 @@ describe('RolesGuard', () => {
     } as unknown as JwtService;
     tontineService = {
       getMemberRoles: jest.fn(),
+      isTokenAccountActive: jest.fn().mockResolvedValue(true),
     } as unknown as TontineService;
     guard = new RolesGuard(reflector, jwtService, tontineService);
   });
@@ -89,5 +91,55 @@ describe('RolesGuard', () => {
     await expect(guard.canActivate(context)).rejects.toBeInstanceOf(
       ForbiddenException,
     );
+  });
+
+  it("vérifie les rôles sur la tontine de l'URL, pas sur celle du header", async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockImplementation((key) => {
+      if (key === ROLES_KEY) return [Role.PRESIDENT];
+      if (key === TONTINE_ID_PARAM_KEY) return 'id';
+      return undefined;
+    });
+    jest.spyOn(jwtService, 'verifyAsync').mockResolvedValue({ username: 'eve' });
+    // Eve est présidente de la tontine 1 seulement.
+    (tontineService.getMemberRoles as jest.Mock).mockImplementation(
+      async (_username, id) => (id === 1 ? [{ role: Role.PRESIDENT }] : []),
+    );
+
+    const context = createContext({
+      headers: { authorization: 'Bearer valid-token', 'tontine-id': '1' },
+      params: { id: '2' },
+    });
+
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    expect(tontineService.getMemberRoles).toHaveBeenCalledWith('eve', 2);
+  });
+
+  it('refuse un jeton de réinitialisation comme jeton de session', async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(undefined);
+    jest
+      .spyOn(jwtService, 'verifyAsync')
+      .mockResolvedValue({ username: 'alice', purpose: 'password-reset' });
+
+    await expect(
+      guard.canActivate(
+        createContext({ headers: { authorization: 'Bearer reset-token' } }),
+      ),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it("refuse le jeton d'un compte supprimé, même sans rôle requis", async () => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue(undefined);
+    const payload = { username: 'alice', memberId: 1 };
+    jest.spyOn(jwtService, 'verifyAsync').mockResolvedValue(payload);
+    (tontineService.isTokenAccountActive as jest.Mock).mockResolvedValue(false);
+
+    await expect(
+      guard.canActivate(
+        createContext({ headers: { authorization: 'Bearer old-token' } }),
+      ),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(tontineService.isTokenAccountActive).toHaveBeenCalledWith(payload);
   });
 });

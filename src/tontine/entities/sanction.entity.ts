@@ -2,7 +2,7 @@ import { Member } from 'src/member/entities/member.entity';
 import {
   Column,
   Entity,
-  JoinColumn,
+  JoinTable,
   ManyToMany,
   ManyToOne,
   PrimaryGeneratedColumn,
@@ -27,8 +27,13 @@ export class Sanction {
   endDate: Date;
 
   @ManyToMany(() => Member, (member) => member.sanctions)
-  @JoinColumn()
-  gulty: Member;
+  @JoinTable({
+    // Table créée par la migration InitialSchema.
+    name: 'member_sanctions_sanction',
+    joinColumn: { name: 'sanctionId' },
+    inverseJoinColumn: { name: 'memberId' },
+  })
+  sanctionedMembers: Member[];
 
   @ManyToOne(() => Tontine, (tontine) => tontine.sanctions)
   tontine: Tontine;
