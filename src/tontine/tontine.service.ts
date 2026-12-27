@@ -894,7 +894,9 @@ export class TontineService {
     if (!cashflow) {
       throw new NotFoundException('Cashflow not found');
     }
-    cashflow.amount = (cashflow.openingBalance ?? 0) + totalDeposit;
+    const balance = (cashflow.openingBalance ?? 0) + totalDeposit;
+    // Au centime près : les additions décimales laissent des résidus.
+    cashflow.amount = Math.round(balance * 100) / 100;
     await this.dataSource.getRepository(CashFlow).save(cashflow);
   }
 

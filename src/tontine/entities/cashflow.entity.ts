@@ -6,7 +6,7 @@ export class CashFlow {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column()
+  @Column({ type: 'double' })
   amount: number;
 
   /** Solde reporté d'une tontine clôturée, à ajouter aux versements validés. */
@@ -16,7 +16,7 @@ export class CashFlow {
   @Column({ default: 'EUR' })
   currency: string;
 
-  @Column()
+  @Column({ type: 'double' })
   dividendes: number;
 
   @OneToMany(() => Deposit, (deposit) => deposit.cashFlow)

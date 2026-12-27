@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { ForbiddenException } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, getMetadataArgsStorage } from 'typeorm';
 import { AuthentificationService } from 'src/authentification/authentification.service';
 import { ROLES_KEY } from 'src/authentification/entities/roles/roles.decorator';
 import { Role } from 'src/authentification/entities/roles/roles.enum';
@@ -8,6 +8,8 @@ import { User } from 'src/authentification/entities/user.entity';
 import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
 import { CreateDepositDto } from './dto/create-deposit.dto';
+import { Loan } from 'src/loan/entities/loan.entity';
+import { CashFlow } from './entities/cashflow.entity';
 import { Deposit } from './entities/deposit.entity';
 import { StatusDeposit } from './enum/status-deposit';
 import { TontineStatus } from './enum/tontine-status';
@@ -17,6 +19,21 @@ import { TontineService } from './tontine.service';
 describe('Versements', () => {
   const alice = { username: 'alice.a' } as User;
   const body = { amount: 100, memberId: 5 } as CreateDepositDto;
+
+  it('enregistre les montants avec leurs centimes', () => {
+    // Sans type explicite, TypeORM tronque les nombres à l'entier.
+    const amounts = getMetadataArgsStorage().columns.filter(
+      ({ target, propertyName }) =>
+        [Deposit, CashFlow, Loan].includes(target as never) &&
+        ['amount', 'dividendes', 'openingBalance', 'interestRate'].includes(
+          propertyName,
+        ),
+    );
+    expect(amounts).toHaveLength(6);
+    expect(amounts.every(({ options }) => options.type === 'double')).toBe(
+      true,
+    );
+  });
 
   describe('contrôleur', () => {
     const service = { createDeposit: jest.fn(), updateDeposit: jest.fn() };
@@ -107,6 +124,13 @@ describe('Versements', () => {
       await service.updateDepositStatus(1, 2, StatusDeposit.APPROVED, alice);
       expect(deposits[1].status).toBe(StatusDeposit.APPROVED);
       expect(cashflow.amount).toBe(150);
+    });
+
+    it('garde les centimes, sans résidu de calcul', async () => {
+      deposits[0].amount = 0.1;
+      deposits[1].amount = 0.2;
+      await service.updateDepositStatus(1, 2, StatusDeposit.APPROVED, alice);
+      expect(cashflow.amount).toBe(0.3);
     });
 
     it('retire du solde un versement rejeté', async () => {
