@@ -83,12 +83,14 @@ describe('Versements', () => {
           id: 1,
           amount: 100,
           status: StatusDeposit.APPROVED,
+          creationDate: new Date('2026-12-05'),
           author: { id: 5, user: { username: 'alice.a' } },
         },
         {
           id: 2,
           amount: 50,
           status: StatusDeposit.PENDING,
+          creationDate: new Date('2026-12-05'),
           author: { id: 6, user: { username: 'bob.b' } },
         },
       ] as Deposit[];
@@ -116,6 +118,7 @@ describe('Versements', () => {
         id: 1,
         status: TontineStatus.ACTIVE,
         cashFlow: cashflow,
+        config: { loopPeriod: 'MONTHLY' },
         members: [{ user: { username: 'alice.a' } }],
       } as never);
     });

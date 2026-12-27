@@ -1,5 +1,6 @@
 import {
   IsArray,
+  IsBoolean,
   IsIn,
   IsNotEmpty,
   IsNotEmptyObject,
@@ -7,6 +8,7 @@ import {
   IsString,
   IsEnum,
   IsOptional,
+  IsPositive,
   ValidateNested,
   IsDateString,
 } from 'class-validator';
@@ -67,6 +69,20 @@ export class CreateConfigTontineDto {
   @IsEnum(SystemType)
   systemType: SystemType;
 
+  // Absents des anciennes versions de l'application : le réglage ne change pas.
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Montant de cotisation invalide' })
+  @IsPositive({ message: 'La cotisation doit être positive' })
+  contributionPerShare?: number | null;
+
+  @IsOptional()
+  @IsBoolean()
+  fundEnabled?: boolean;
+
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Montant du fonds invalide' })
+  @IsPositive({ message: 'Le fonds doit être positif' })
+  fundPerShare?: number | null;
 }
 
 export class CreateTontineDto {
@@ -100,6 +116,9 @@ export function createToConfigTontineDtoToConfigTontine(
     movementType,
     countMaxMember,
     systemType,
+    contributionPerShare,
+    fundEnabled,
+    fundPerShare,
   } = createConfigTontineDto;
   const configTontine = new ConfigTontine();
   configTontine.defaultLoanRate = defaultLoanRate;
@@ -110,6 +129,9 @@ export function createToConfigTontineDtoToConfigTontine(
   configTontine.movementType = movementType;
   configTontine.countMaxMember = countMaxMember;
   configTontine.systemType = systemType;
+  configTontine.contributionPerShare = contributionPerShare ?? null;
+  configTontine.fundEnabled = fundEnabled ?? false;
+  configTontine.fundPerShare = fundPerShare ?? null;
   return configTontine;
 }
 

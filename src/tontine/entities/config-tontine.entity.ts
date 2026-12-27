@@ -32,6 +32,17 @@ export class ConfigTontine {
   @Column({ type: 'enum', enum: SystemType, default: SystemType.AUCTION })
   systemType: SystemType;
 
+  /** Cotisation d'une part pour une période, sans le fonds. */
+  @Column({ type: 'double', nullable: true })
+  contributionPerShare: number | null;
+
+  @Column({ default: false })
+  fundEnabled: boolean;
+
+  /** Fonds d'une part pour une période, retenu sur les cotisations. */
+  @Column({ type: 'double', nullable: true })
+  fundPerShare: number | null;
+
   @OneToMany(() => RateMap, (rateMap) => rateMap.configTontine, {
     cascade: true,
   })

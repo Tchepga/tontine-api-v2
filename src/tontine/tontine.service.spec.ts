@@ -234,6 +234,7 @@ describe('TontineService', () => {
       const mockTontine = {
         id: 1,
         cashFlow: { id: 1, amount: 1000 },
+        config: {},
         members: [{ id: 1, user: { username: 'testuser' } }],
       };
 
@@ -724,7 +725,12 @@ describe('TontineService', () => {
       mockQueryBuilder.getManyAndCount.mockResolvedValue([mockDeposits, 42]);
       mockQueryBuilder.getOne.mockResolvedValue(mockTontine);
       mockDataSource.getRepository.mockReturnValue({
-        find: jest.fn(),
+        // Versements validés, pour le total du fonds.
+        find: jest.fn().mockResolvedValue([
+          mockDeposits[0],
+          { id: 3, amount: 110, reasons: 'VERSEMENT', fundAmount: 10 },
+          { id: 4, amount: 20, reasons: 'Fond Janvier 2026' },
+        ]),
         findOne: jest.fn(),
         save: jest.fn(),
         remove: jest.fn(),
@@ -742,6 +748,7 @@ describe('TontineService', () => {
         page: 1,
         limit: 20,
         hasMore: true,
+        fundTotal: 30,
       });
       expect(mockQueryBuilder.where).toHaveBeenCalledWith(
         'deposit.cashFlowId = :cashFlowId',
@@ -773,6 +780,7 @@ describe('TontineService', () => {
         page: 2,
         limit: 20,
         hasMore: false,
+        fundTotal: 30,
       });
       expect(mockQueryBuilder.skip).toHaveBeenCalledWith(20);
       expect(mockQueryBuilder.take).toHaveBeenCalledWith(20);

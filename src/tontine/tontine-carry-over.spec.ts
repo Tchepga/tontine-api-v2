@@ -27,6 +27,7 @@ describe('Solde reporté après redémarrage', () => {
       id: 2,
       status: TontineStatus.ACTIVE,
       cashFlow: cashflow,
+      config: {},
       members: [member],
     } as never);
   };

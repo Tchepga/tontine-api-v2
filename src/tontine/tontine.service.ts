@@ -51,6 +51,14 @@ import { SystemType } from './enum/system-type';
 import { PartOrder } from './entities/part-order.entity';
 import { CreateMemberDto } from 'src/member/dto/create-member.dto';
 import { isMemberOfTontine } from './utilities/service.helper';
+import {
+  computeFundAmount,
+  fundDueFor,
+  fundOf,
+  isContribution,
+  periodKey,
+  roundToCents,
+} from './utilities/fund.helper';
 import { hasDuplicateTontineTitle } from './utilities/tontine-title.helper';
 import { RestartTontineDto } from './dto/restart-tontine.dto';
 import { TontineStatus } from './enum/tontine-status';
@@ -99,6 +107,7 @@ export class TontineService {
       const config = createToConfigTontineDtoToConfigTontine(
         createTontineDto.config,
       );
+      this.assertFundConfig(config);
       const configTontine = await queryRunner.manager.save(config);
 
       const cashflow = new CashFlow();
@@ -402,6 +411,9 @@ export class TontineService {
     config.movementType = source.movementType;
     config.countMaxMember = source.countMaxMember;
     config.systemType = source.systemType;
+    config.contributionPerShare = source.contributionPerShare;
+    config.fundEnabled = source.fundEnabled;
+    config.fundPerShare = source.fundPerShare;
     config.rateMaps =
       source.rateMaps?.map((rateMap) => {
         const entity = new RateMap();
@@ -858,6 +870,8 @@ export class TontineService {
     deposit.status = status;
     deposit.cashFlow = tontine.cashFlow;
     deposit.currency = createDepositDto.currency;
+    deposit.fundDue = fundDueFor(tontine.config, author.id);
+    deposit.fundAmount = await this.fundAmountFor(tontine, deposit, author.id);
 
     const depositSaved = await this.dataSource
       .getRepository(Deposit)
@@ -879,6 +893,32 @@ export class TontineService {
     return depositSaved;
   }
 
+  /** Part du fonds d'un versement, selon les autres versements du membre. */
+  private async fundAmountFor(
+    tontine: Tontine,
+    deposit: Deposit,
+    authorId: number | undefined,
+  ): Promise<number> {
+    if (!deposit.fundDue || !authorId || !isContribution(deposit)) {
+      return 0;
+    }
+    const others = await this.dataSource.getRepository(Deposit).find({
+      where: {
+        cashFlow: { id: tontine.cashFlow.id },
+        author: { id: authorId },
+      },
+    });
+    return computeFundAmount(deposit, others, tontine.config.loopPeriod);
+  }
+
+  private assertFundConfig(config: ConfigTontine) {
+    if (config.fundEnabled && !(config.fundPerShare > 0)) {
+      throw new BadRequestException(
+        'Indiquez le montant du fonds par part pour activer le fonds.',
+      );
+    }
+  }
+
   /** Solde = report d'une tontine précédente + versements validés. */
   private async recalculateCashflow(cashFlowId: number) {
     const deposits = await this.dataSource.getRepository(Deposit).find({
@@ -896,7 +936,7 @@ export class TontineService {
     }
     const balance = (cashflow.openingBalance ?? 0) + totalDeposit;
     // Au centime près : les additions décimales laissent des résidus.
-    cashflow.amount = Math.round(balance * 100) / 100;
+    cashflow.amount = roundToCents(balance);
     await this.dataSource.getRepository(CashFlow).save(cashflow);
   }
 
@@ -934,6 +974,12 @@ export class TontineService {
       deposit.status = StatusDeposit.PENDING;
     }
 
+    const before = {
+      amount: depositFind.amount,
+      reasons: depositFind.reasons,
+      creationDate: depositFind.creationDate,
+      status: depositFind.status,
+    };
     if (deposit.amount != null) {
       depositFind.amount = deposit.amount;
     }
@@ -948,6 +994,22 @@ export class TontineService {
     }
     if (deposit.status != null) {
       depositFind.status = deposit.status;
+    }
+    // Relire et renvoyer le même versement ne change pas sa part de fonds.
+    const { loopPeriod } = tontine.config;
+    if (
+      before.amount !== depositFind.amount ||
+      before.reasons !== depositFind.reasons ||
+      periodKey(before.creationDate, loopPeriod) !==
+        periodKey(depositFind.creationDate, loopPeriod) ||
+      (before.status === StatusDeposit.REJECTED &&
+        depositFind.status !== StatusDeposit.REJECTED)
+    ) {
+      depositFind.fundAmount = await this.fundAmountFor(
+        tontine,
+        depositFind,
+        depositFind.author?.id,
+      );
     }
 
     const depositSaved = await this.dataSource.getRepository(Deposit).save(depositFind);
@@ -984,7 +1046,18 @@ export class TontineService {
       throw new NotFoundException('Deposit not found');
     }
 
+    // Le fonds a pu être retenu sur un autre versement depuis le rejet.
+    const restored =
+      deposit.status === StatusDeposit.REJECTED &&
+      status !== StatusDeposit.REJECTED;
     deposit.status = status;
+    if (restored) {
+      deposit.fundAmount = await this.fundAmountFor(
+        tontine,
+        deposit,
+        deposit.author?.id,
+      );
+    }
     const depositSaved = await this.dataSource
       .getRepository(Deposit)
       .save(deposit);
@@ -1110,7 +1183,10 @@ export class TontineService {
       .skip((page - 1) * limit)
       .take(limit);
 
-    const [items, total] = await qb.getManyAndCount();
+    const [[items, total], fundTotal] = await Promise.all([
+      qb.getManyAndCount(),
+      this.fundTotalOf(tontine.cashFlow.id),
+    ]);
 
     return {
       items,
@@ -1118,7 +1194,19 @@ export class TontineService {
       page,
       limit,
       hasMore: page * limit < total,
+      fundTotal,
     };
+  }
+
+  /** Anciens versements « Fond » et parts retenues sur les cotisations. */
+  private async fundTotalOf(cashFlowId: number): Promise<number> {
+    const deposits = await this.dataSource.getRepository(Deposit).find({
+      select: { id: true, amount: true, reasons: true, fundAmount: true },
+      where: { cashFlow: { id: cashFlowId }, status: StatusDeposit.APPROVED },
+    });
+    return roundToCents(
+      deposits.reduce((total, deposit) => total + fundOf(deposit), 0),
+    );
   }
 
   private mapDepositStatusFilter(
@@ -1163,6 +1251,13 @@ export class TontineService {
     if (updateConfigDto.systemType) {
       config.systemType = updateConfigDto.systemType;
     }
+    if (updateConfigDto.contributionPerShare !== undefined)
+      config.contributionPerShare = updateConfigDto.contributionPerShare;
+    if (updateConfigDto.fundEnabled != null)
+      config.fundEnabled = updateConfigDto.fundEnabled;
+    if (updateConfigDto.fundPerShare !== undefined)
+      config.fundPerShare = updateConfigDto.fundPerShare;
+    this.assertFundConfig(config);
 
     // L'application ne reçoit pas les taux enregistrés : sa liste ne contient
     // que des ajouts. Une liste vide ou absente ne supprime donc rien.
