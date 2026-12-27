@@ -309,4 +309,37 @@ describe('MemberService', () => {
       await expect(service.remove(999)).rejects.toThrow(HttpException);
     });
   });
+
+  describe('ensureOtherPresident', () => {
+    const succession = (roles: unknown[], member: unknown = null) => {
+      const manager = {
+        find: jest.fn().mockResolvedValue(roles),
+        findOne: jest.fn().mockResolvedValue(member),
+        save: jest.fn(),
+      };
+      return (service as any)
+        .ensureOtherPresident(manager, 1, 'zoe')
+        .then(() => manager.save.mock.calls.map(([, role]) => role.user));
+    };
+    const bob = { username: 'bob' };
+    const carol = { username: 'carol' };
+
+    it('choisit le vice-président avant un simple membre', async () => {
+      expect(
+        await succession([
+          { role: Role.TONTINARD, user: bob },
+          { role: Role.VICE_PRESIDENT, user: carol },
+        ]),
+      ).toEqual([carol]);
+    });
+
+    it('choisit un membre actif quand aucun rôle est enregistré', async () => {
+      expect(await succession([], { user: bob })).toEqual([bob]);
+    });
+
+    it("ne nomme personne s'il y a un autre président ou aucun membre", async () => {
+      expect(await succession([{ role: Role.PRESIDENT, user: bob }])).toEqual([]);
+      expect(await succession([])).toEqual([]);
+    });
+  });
 });

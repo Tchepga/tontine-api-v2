@@ -13,11 +13,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import * as fs from 'fs';
+import { basename } from 'path';
 import { AuthentificationService } from 'src/authentification/authentification.service';
 import { Roles } from 'src/authentification/entities/roles/roles.decorator';
 import { Role } from 'src/authentification/entities/roles/roles.enum';
 import { RolesGuard } from 'src/authentification/entities/roles/roles.guard';
+import { TontineIdParam } from 'src/authentification/entities/roles/tontine-id-param.decorator';
 import { SkipTontineContext } from 'src/authentification/entities/roles/skip-tontine-context.decorator';
+import { UpdateDepositStatusDto } from './dto/update-deposit-status.dto';
 import { CreateDepositDto } from './dto/create-deposit.dto';
 import { GetDepositsQueryDto } from './dto/get-deposits-query.dto';
 import { CreateMeetingRapportDto } from './dto/create-meeting-rapport.dto';
@@ -36,7 +39,15 @@ import { CreateMemberDto } from 'src/member/dto/create-member.dto';
 import { UpdateMemberRolesDto } from './dto/update-member-roles.dto';
 import { RestartTontineDto } from './dto/restart-tontine.dto';
 
+/** Président, vice-président et trésorier : mêmes droits que RolesGuard. */
+function canManageDeposits(roles: Role[] = []): boolean {
+  return [Role.PRESIDENT, Role.VICE_PRESIDENT, Role.ACCOUNT_MANAGER].some(
+    (role) => roles.includes(role),
+  );
+}
+
 @UseGuards(RolesGuard)
+@TontineIdParam('id')
 @Controller('tontine')
 export class TontineController {
   private relativePathUploadFiles = 'upload/rapports/';
@@ -117,7 +128,7 @@ export class TontineController {
   }
 
   @Patch(':id')
-  @Roles(Role.TONTINARD)
+  @Roles(Role.PRESIDENT)
   update(@Param('id') id: string, @Body() updateTontineDto: UpdateTontineDto) {
     return this.tontineService.update(+id, updateTontineDto);
   }
@@ -207,10 +218,13 @@ export class TontineController {
     @Param('id') id: string,
     @Body() rapport: CreateMeetingRapportDto
   ) {
+    // Le nom vient du client : ne jamais le laisser désigner un autre fichier.
+    const originalName = basename(rapport.attachmentFilename ?? 'fichier');
+    rapport.attachmentFilename = undefined;
     if (rapport.attachment) {
       // Décode et sauvegarde le fichier
       //
-      const fileName = `${Date.now()}-${rapport.attachmentFilename}`;
+      const fileName = `${Date.now()}-${originalName}`;
       const filePath = `./${this.relativePathUploadFiles}${fileName}`;
 
       await fs.promises.writeFile(
@@ -262,13 +276,19 @@ export class TontineController {
       +rapportId,
       req.user.username,
     );
-    if (!rapport) {
+    if (!rapport?.attachmentFilename) {
       throw new NotFoundException('Rapport not found');
     }
     const file = fs.readFileSync(
-      `${this.relativePathUploadFiles}${rapport.attachmentFilename}`
+      `${this.relativePathUploadFiles}${basename(rapport.attachmentFilename)}`
     );
     return file;
+  }
+
+  @Get(':id/sanction')
+  @Roles(Role.TONTINARD)
+  getSanctions(@Param('id') id: string, @Req() req: any) {
+    return this.tontineService.getSanctions(+id, req.user.username);
   }
 
   @Post(':id/sanction')
@@ -320,16 +340,11 @@ export class TontineController {
     @Body() createDepositDto: CreateDepositDto,
     @Req() req: any
   ) {
-    const user = req.user;
-    let status: StatusDeposit = StatusDeposit.PENDING;
-    if (
-      user.role.find(
-        (role) => role === Role.PRESIDENT || role === Role.ACCOUNT_MANAGER
-      )
-    ) {
-      status = StatusDeposit.APPROVED;
-    }
-    return this.tontineService.createDeposit(+id, createDepositDto, status, user);
+    // Rôles dans cette tontine (RolesGuard), pas le rôle global du compte.
+    const status = canManageDeposits(req.tontineRoles)
+      ? StatusDeposit.APPROVED
+      : StatusDeposit.PENDING;
+    return this.tontineService.createDeposit(+id, createDepositDto, status, req.user);
   }
 
   @Patch(':id/deposit/:depositId')
@@ -340,7 +355,30 @@ export class TontineController {
     @Body() createDepositDto: CreateDepositDto,
     @Req() req: any
   ) {
-    return this.tontineService.updateDeposit(+id, +depositId, createDepositDto, req.user);
+    return this.tontineService.updateDeposit(
+      +id,
+      +depositId,
+      createDepositDto,
+      req.user,
+      canManageDeposits(req.tontineRoles),
+    );
+  }
+
+  /** Valider ou rejeter un versement. */
+  @Patch(':id/deposit/:depositId/status')
+  @Roles(Role.ACCOUNT_MANAGER)
+  updateDepositStatus(
+    @Param('id') id: string,
+    @Param('depositId') depositId: string,
+    @Body() dto: UpdateDepositStatusDto,
+    @Req() req: any,
+  ) {
+    return this.tontineService.updateDepositStatus(
+      +id,
+      +depositId,
+      dto.status,
+      req.user,
+    );
   }
 
   @Delete(':id/deposit/:depositId')

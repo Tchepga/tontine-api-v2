@@ -17,8 +17,8 @@ describe('AuthentificationService', () => {
   let service: AuthentificationService;
   let entityManager: { query: jest.Mock };
   let jwtService: { sign: jest.Mock; verifyAsync: jest.Mock };
-  let userRepo: { findOne: jest.Mock; save: jest.Mock };
-  let memberRepo: { findOne: jest.Mock; save: jest.Mock };
+  let userRepo: { findOne: jest.Mock; save: jest.Mock; exists: jest.Mock };
+  let memberRepo: { findOne: jest.Mock; save: jest.Mock; exists: jest.Mock };
   let mailService: {
     isConfigured: jest.Mock;
     sendPasswordResetEmail: jest.Mock;
@@ -34,8 +34,16 @@ describe('AuthentificationService', () => {
       sign: jest.fn().mockReturnValue('reset-jwt-token'),
       verifyAsync: jest.fn(),
     };
-    userRepo = { findOne: jest.fn(), save: jest.fn() };
-    memberRepo = { findOne: jest.fn(), save: jest.fn() };
+    userRepo = {
+      findOne: jest.fn(),
+      save: jest.fn(),
+      exists: jest.fn().mockResolvedValue(true),
+    };
+    memberRepo = {
+      findOne: jest.fn(),
+      save: jest.fn(),
+      exists: jest.fn().mockResolvedValue(true),
+    };
     mailService = {
       isConfigured: jest.fn().mockReturnValue(false),
       sendPasswordResetEmail: jest.fn().mockResolvedValue(true),
@@ -226,6 +234,23 @@ describe('AuthentificationService', () => {
           mustChangePassword: false,
         }),
       );
+    });
+
+    it("rejette le jeton d'un compte supprimé dont le nom a été repris", async () => {
+      jwtService.verifyAsync.mockResolvedValue({
+        username: 'alice',
+        memberId: 1,
+        purpose: 'password-reset',
+      });
+      memberRepo.exists.mockResolvedValue(false);
+
+      await expect(
+        service.resetPassword({
+          token: 'old-token',
+          newPassword: 'newSecret123',
+        }),
+      ).rejects.toThrow(NotFoundException);
+      expect(userRepo.save).not.toHaveBeenCalled();
     });
 
     it('rejette un token invalide ou expiré', async () => {

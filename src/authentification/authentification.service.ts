@@ -8,6 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
 import { User } from './entities/user.entity';
+import { isTokenAccountActive, TokenPayload } from './utility/session';
 import { ErrorCode } from 'src/shared/utilities/error-code';
 import { JwtService } from '@nestjs/jwt';
 import { LoginDto } from './dto/login-dto';
@@ -32,8 +33,8 @@ export class AuthentificationService {
 
   public async verify(token: string): Promise<boolean> {
     try {
-      await this.jwtService.verify(token);
-      return true;
+      const payload = await this.jwtService.verify(token);
+      return await isTokenAccountActive(this.dataSource, payload);
     } catch (error) {
       return false;
     }
@@ -59,8 +60,12 @@ export class AuthentificationService {
       throw new UnauthorizedException(ErrorCode.INVALID_CREDENTIAL);
     }
 
+    const member = await this.dataSource.getRepository(Member).findOne({
+      where: { user: { username: userFound.username } },
+    });
     const payload = {
       username: userFound.username,
+      memberId: member?.id,
       role: userFound.roles,
     };
     const token = this.jwtService.sign(payload);
@@ -123,6 +128,20 @@ export class AuthentificationService {
     return { success: true };
   }
 
+  /**
+   * Confirme une action sensible par mot de passe. Répond 400 et non 401 :
+   * la session reste valide, seule la confirmation a échoué.
+   */
+  public async assertPassword(
+    username: string,
+    password: string,
+  ): Promise<void> {
+    const hash = await this.getHashedPassword(username);
+    if (!hash || !(await bcrypt.compare(password, hash))) {
+      throw new BadRequestException('Mot de passe incorrect.');
+    }
+  }
+
   private async resolveUsernameFromIdentifier(
     usernameOrEmail: string,
   ): Promise<string | null> {
@@ -165,14 +184,14 @@ export class AuthentificationService {
       return { message: genericMessage };
     }
 
-    const resetToken = this.jwtService.sign(
-      { username, purpose: 'password-reset' },
-      { expiresIn: '1h' },
-    );
-
     const member = await this.dataSource.getRepository(Member).findOne({
       where: { user: { username } },
     });
+
+    const resetToken = this.jwtService.sign(
+      { username, memberId: member?.id, purpose: 'password-reset' },
+      { expiresIn: '1h' },
+    );
 
     let emailSent = false;
     if (member?.email && this.mailService.isConfigured()) {
@@ -189,7 +208,7 @@ export class AuthentificationService {
   public async resetPassword(
     dto: ResetPasswordDto,
   ): Promise<{ success: true }> {
-    let payload: { username?: string; purpose?: string };
+    let payload: TokenPayload & { purpose?: string };
     try {
       payload = await this.jwtService.verifyAsync(dto.token, {
         secret: environment.jwtConfig.secret,
@@ -200,6 +219,9 @@ export class AuthentificationService {
 
     if (payload.purpose !== 'password-reset' || !payload.username) {
       throw new BadRequestException('Token de réinitialisation invalide.');
+    }
+    if (!(await isTokenAccountActive(this.dataSource, payload))) {
+      throw new NotFoundException(ErrorCode.USER_NOT_FOUND);
     }
 
     this.validatePasswordLength(dto.newPassword);

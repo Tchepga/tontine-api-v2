@@ -10,6 +10,10 @@ import {
 import { Tontine } from 'src/tontine/entities/tontine.entity';
 import { User } from 'src/authentification/entities/user.entity';
 import { Member } from 'src/member/entities/member.entity';
+import {
+  isTokenAccountActive,
+  TokenPayload,
+} from 'src/authentification/utility/session';
 import { isMemberOfTontine } from 'src/tontine/utilities/service.helper';
 
 @Injectable()
@@ -17,6 +21,11 @@ export class NotificationService {
   private readonly COUNT_NOTIFICATIONS = 10;
 
   constructor(private readonly dataSource: DataSource) { }
+
+  /** Faux si le compte du jeton a été supprimé. */
+  isTokenAccountActive(payload: TokenPayload): Promise<boolean> {
+    return isTokenAccountActive(this.dataSource, payload);
+  }
 
   async create(data: CreateNotificationDto, user: User) {
 

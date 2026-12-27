@@ -15,7 +15,7 @@ export class Loan {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column()
+  @Column({ type: 'double' })
   amount: number;
 
   @Column()
@@ -30,7 +30,7 @@ export class Loan {
   @Column({ nullable: true })
   redemptionDate: Date;
 
-  @Column({ nullable: true })
+  @Column({ type: 'double', nullable: true })
   interestRate: number;
 
   @ManyToOne(() => Tontine, (tontine) => tontine.loans)

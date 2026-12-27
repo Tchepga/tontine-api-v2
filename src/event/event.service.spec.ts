@@ -84,16 +84,17 @@ describe('EventService', () => {
 
       const mockTontine = {
         id: 1,
-        members: [{ user: { username: 'testuser' } }],
+        members: [
+          { id: 1, user: { username: 'testuser' } },
+          { id: 2, user: { username: 'autre' } },
+          { id: 3, user: { username: 'absent' } },
+        ],
       };
       const mockAuthor = { id: 1, user: { username: 'testuser' } };
-      const mockMember = { id: 1 };
 
       mockRepository.findOne
         .mockResolvedValueOnce(mockTontine)
-        .mockResolvedValueOnce(mockAuthor)
-        .mockResolvedValueOnce(mockMember)
-        .mockResolvedValueOnce(mockMember);
+        .mockResolvedValueOnce(mockAuthor);
 
       mockRepository.save.mockImplementation((entity) => ({
         ...entity,
@@ -105,6 +106,31 @@ describe('EventService', () => {
       expect(result).toBeDefined();
       expect(result.title).toBe(createEventDto.title);
       expect(result.type).toBe(createEventDto.type);
+      expect(result.participants.map((p) => p.id)).toEqual([1, 2]);
+    });
+
+    it('refuse un participant extérieur à la tontine', async () => {
+      mockRepository.findOne
+        .mockResolvedValueOnce({
+          id: 1,
+          members: [{ id: 1, user: { username: 'testuser' } }],
+        })
+        .mockResolvedValueOnce({ id: 1, user: { username: 'testuser' } });
+
+      await expect(
+        service.create(
+          {
+            tontineId: 1,
+            title: 'Test Event',
+            type: EventType.MEETING,
+            description: 'Test Description',
+            startDate: new Date(),
+            participants: [1, 99],
+          },
+          mockUser,
+        ),
+      ).rejects.toThrow(BadRequestException);
+      expect(mockRepository.save).not.toHaveBeenCalled();
     });
 
     it('should throw error if tontine not found', async () => {
@@ -197,23 +223,34 @@ describe('EventService', () => {
 
   describe('addParticipant', () => {
     it('should add participant to event', async () => {
+      const mockMember = { id: 2 };
       const mockEvent = {
         id: 1,
         participants: [],
         tontine: {
-          members: [{ user: { username: 'testuser' } }],
+          members: [{ id: 1, user: { username: 'testuser' } }, mockMember],
         },
       };
-      const mockMember = { id: 2 };
 
-      mockRepository.findOne
-        .mockResolvedValueOnce(mockEvent)
-        .mockResolvedValueOnce(mockMember);
+      mockRepository.findOne.mockResolvedValueOnce(mockEvent);
       mockRepository.save.mockImplementation((entity) => entity);
 
       const result = await service.addParticipant(1, 2, 'testuser');
 
       expect(result.participants).toContain(mockMember);
+    });
+
+    it('refuse une personne extérieure à la tontine', async () => {
+      mockRepository.findOne.mockResolvedValueOnce({
+        id: 1,
+        participants: [],
+        tontine: { members: [{ id: 1, user: { username: 'testuser' } }] },
+      });
+
+      await expect(service.addParticipant(1, 99, 'testuser')).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(mockRepository.save).not.toHaveBeenCalled();
     });
 
     it('should throw error if event not found', async () => {

@@ -39,6 +39,12 @@ export class NotificationGateway
       const payload = await this.jwtService.verifyAsync(token, {
         secret: environment.jwtConfig.secret,
       });
+      if (
+        payload.purpose ||
+        !(await this.notificationService.isTokenAccountActive(payload))
+      ) {
+        throw new Error('Compte supprimé ou jeton non prévu pour une session');
+      }
       client.data.user = payload;
     } catch {
       this.logger.warn('Connexion WebSocket refusée : token invalide');

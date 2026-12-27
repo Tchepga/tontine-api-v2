@@ -8,7 +8,7 @@ export class Deposit {
   @PrimaryGeneratedColumn()
   id: number;
 
-  @Column()
+  @Column({ type: 'double' })
   amount: number;
 
   @ManyToOne(() => Member, (member) => member.deposits)

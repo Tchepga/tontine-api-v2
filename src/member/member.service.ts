@@ -7,7 +7,13 @@ import { AuthentificationService } from 'src/authentification/authentification.s
 import { LoginDto } from 'src/authentification/dto/login-dto';
 import { Role } from 'src/authentification/entities/roles/roles.enum';
 import { MailService } from 'src/mail/mail.service';
-import { DataSource } from 'typeorm';
+import * as bcrypt from 'bcrypt';
+import { randomBytes } from 'crypto';
+import { User } from 'src/authentification/entities/user.entity';
+import { Notification } from 'src/notification/entities/notification.entity';
+import { MemberRole } from 'src/tontine/entities/member-role.entity';
+import { Tontine } from 'src/tontine/entities/tontine.entity';
+import { DataSource, EntityManager, IsNull, Not } from 'typeorm';
 import {
   CreateMemberDto,
   createToMemberDtoToMember,
@@ -20,6 +26,17 @@ import {
   buildUsername,
   generateUniqueUsername,
 } from 'src/shared/utilities/username-generator';
+
+const DELETED_FIRSTNAME = 'Ancien';
+const DELETED_LASTNAME = 'membre';
+
+/** Qui reprend la présidence quand le seul président supprime son compte. */
+const SUCCESSION_ORDER = [
+  Role.VICE_PRESIDENT,
+  Role.ACCOUNT_MANAGER,
+  Role.SECRETARY,
+  Role.OFFICE_MANAGER,
+];
 
 @Injectable()
 export class MemberService {
@@ -116,12 +133,13 @@ export class MemberService {
     const member = await this.dataSource
       .getRepository(Member)
       .findOne({ where: { id } });
-    const { firstname, lastname, email, phone } = updateMemberDto;
+    const { firstname, lastname, email, phone, country } = updateMemberDto;
     if (member) {
       member.firstname = firstname ?? member.firstname;
       member.lastname = lastname ?? member.lastname;
       member.email = email ?? member.email;
       member.phone = phone ?? member.phone;
+      member.country = country ?? member.country;
       return this.dataSource.getRepository(Member).save(member);
     } else {
       throw new NotFoundException(`Member with id ${id} not found`);
@@ -134,9 +152,146 @@ export class MemberService {
       .findOne({ where: { id } });
     if (member) {
       member.isActive = false;
-      this.dataSource.getRepository(Member).save(member);
+      await this.dataSource.getRepository(Member).save(member);
     } else {
       throw new NotFoundException(`Member with id ${id} not found`);
+    }
+  }
+
+  async assertBelongsToTontine(memberId: number, tontineId: number) {
+    const tontine = await this.dataSource.getRepository(Tontine).findOne({
+      where: { id: tontineId, members: { id: memberId } },
+    });
+    if (!tontine) {
+      throw new NotFoundException(
+        "Ce membre n'appartient pas à cette tontine.",
+      );
+    }
+  }
+
+  /**
+   * Supprime définitivement le compte : identifiants, coordonnées, rôles et
+   * notifications sont effacés. Les cotisations et prêts restent, rattachés à
+   * « Ancien membre », car ils font partie des comptes communs de la tontine.
+   */
+  async deleteAccount(
+    username: string,
+    password: string,
+  ): Promise<{ success: true }> {
+    await this.authentificationService.assertPassword(username, password);
+    const unusablePassword = await bcrypt.hash(
+      randomBytes(32).toString('hex'),
+      10,
+    );
+
+    await this.dataSource.transaction(async (manager) => {
+      const roles = await manager.find(MemberRole, {
+        where: { user: { username } },
+        relations: ['tontine'],
+      });
+      for (const { role, tontine } of roles) {
+        if (role === Role.PRESIDENT && tontine) {
+          await this.ensureOtherPresident(manager, tontine.id, username);
+        }
+      }
+      if (roles.length > 0) {
+        await manager.remove(roles);
+      }
+
+      const member = await manager.findOne(Member, {
+        where: { user: { username } },
+      });
+      if (member) {
+        // Un utilisateur technique, sans accès possible, évite les membres
+        // sans `user` que l'API et l'application ne savent pas afficher.
+        member.user = await manager.save(User, {
+          username: `ancien-membre-${member.id}`,
+          password: unusablePassword,
+          roles: [Role.TONTINARD],
+          mustChangePassword: false,
+        });
+        member.firstname = DELETED_FIRSTNAME;
+        member.lastname = DELETED_LASTNAME;
+        member.email = null;
+        member.avatar = null;
+        member.phone = '';
+        member.country = '';
+        member.isActive = false;
+        await manager.save(member);
+        await manager.delete(Notification, { target: { id: member.id } });
+        await this.anonymizeClosureSnapshots(manager, member.id);
+      }
+
+      await manager.delete(User, { username });
+    });
+
+    return { success: true };
+  }
+
+  private async ensureOtherPresident(
+    manager: EntityManager,
+    tontineId: number,
+    leavingUsername: string,
+  ): Promise<void> {
+    const others = await manager.find(MemberRole, {
+      where: {
+        tontine: { id: tontineId },
+        user: { username: Not(leavingUsername) },
+      },
+      relations: ['user', 'tontine'],
+      order: { id: 'ASC' },
+    });
+    if (others.some(({ role }) => role === Role.PRESIDENT)) {
+      return;
+    }
+
+    const heir =
+      SUCCESSION_ORDER.map((role) => others.find((o) => o.role === role)).find(
+        Boolean,
+      ) ?? others[0];
+    // Certains anciens membres n'ont pas de rôle enregistré.
+    const user =
+      heir?.user ??
+      (
+        await manager.findOne(Member, {
+          where: {
+            tontines: { id: tontineId },
+            isActive: true,
+            user: { username: Not(leavingUsername) },
+          },
+          relations: ['user'],
+          order: { id: 'ASC' },
+        })
+      )?.user;
+    if (!user) {
+      return;
+    }
+    await manager.save(MemberRole, {
+      user,
+      tontine: { id: tontineId },
+      role: Role.PRESIDENT,
+    });
+  }
+
+  /** Les récapitulatifs de clôture conservent une copie du nom des membres. */
+  private async anonymizeClosureSnapshots(
+    manager: EntityManager,
+    memberId: number,
+  ): Promise<void> {
+    const closed = await manager.find(Tontine, {
+      select: { id: true, closureSnapshot: true },
+      where: { closureSnapshot: Not(IsNull()) },
+      loadEagerRelations: false,
+    });
+    for (const { id, closureSnapshot } of closed) {
+      const share = closureSnapshot?.memberShares?.find(
+        (s) => s.memberId === memberId,
+      );
+      if (share) {
+        share.firstname = DELETED_FIRSTNAME;
+        share.lastname = DELETED_LASTNAME;
+        await manager.update(Tontine, id, { closureSnapshot } as any);
+      }
     }
   }
 

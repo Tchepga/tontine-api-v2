@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
 import { Member } from 'src/member/entities/member.entity';
 import { Tontine } from 'src/tontine/entities/tontine.entity';
 import { DataSource } from 'typeorm';
@@ -12,6 +16,14 @@ import { Action } from 'src/notification/utility/message-notification';
 import { NotificationService } from 'src/notification/notification.service';
 import { TypeNotification } from 'src/notification/enum/type-notification';
 import { TontineService } from 'src/tontine/tontine.service';
+
+/** Rôles qui gèrent les prêts : les mêmes que dans l'application. */
+const LOAN_MANAGERS = [
+  Role.PRESIDENT,
+  Role.VICE_PRESIDENT,
+  Role.ACCOUNT_MANAGER,
+  Role.OFFICE_MANAGER,
+];
 
 @Injectable()
 export class LoanService {
@@ -76,10 +88,13 @@ export class LoanService {
     });
   }
 
-  async findOne(id: number): Promise<Loan> {
+  async findOne(id: number, tontineId: number): Promise<Loan> {
     const loan = await this.dataSource
       .getRepository(Loan)
-      .findOne({ where: { id }, relations: ['tontine', 'author', 'author.user'] });
+      .findOne({
+        where: { id, tontine: { id: tontineId } },
+        relations: ['tontine', 'author', 'author.user'],
+      });
     if (!loan) {
       throw new BadRequestException('Loan not found');
     }
@@ -87,14 +102,36 @@ export class LoanService {
     return loan;
   }
 
-  async update(id: number, updateLoanDto: UpdateLoanDto): Promise<void> {
+  async update(
+    id: number,
+    updateLoanDto: UpdateLoanDto,
+    user: User,
+    tontineId: number,
+    tontineRoles: Role[],
+  ): Promise<void> {
     const { amount, status, currency, voters } = updateLoanDto;
-    const loan = await this.findOne(id);
+    const loan = await this.findOne(id, tontineId);
     if (!loan) {
       throw new BadRequestException('Loan not found');
     }
 
     await this.tontineService.assertTontineWritable(loan.tontine.id);
+
+    const canManage = LOAN_MANAGERS.some((role) => tontineRoles.includes(role));
+    if (!canManage) {
+      if (status && status !== loan.status) {
+        throw new ForbiddenException(
+          "Seul le bureau peut changer le statut d'un prêt.",
+        );
+      }
+      // Le demandeur peut corriger sa demande tant qu'elle est en attente.
+      if (
+        loan.author?.user?.username !== user.username ||
+        loan.status !== StatusLoan.PENDING
+      ) {
+        throw new ForbiddenException('Vous ne pouvez pas modifier ce prêt.');
+      }
+    }
 
     if (amount) {
       loan.amount = amount;
@@ -118,11 +155,16 @@ export class LoanService {
       loan.voters = cleanVoters;
     }
 
-    this.dataSource.getRepository(Loan).save(loan);
+    await this.dataSource.getRepository(Loan).save(loan);
   }
 
-  async remove(id: number, user: User) {
-    const loan = await this.findOne(id);
+  async remove(
+    id: number,
+    user: User,
+    tontineId: number,
+    tontineRoles: Role[],
+  ) {
+    const loan = await this.findOne(id, tontineId);
     if (!loan) {
       throw new BadRequestException('Loan not found');
     }
@@ -130,9 +172,9 @@ export class LoanService {
     await this.tontineService.assertTontineWritable(loan.tontine.id);
 
     if (
-      !user.roles.includes(Role.PRESIDENT) &&
-      !user.roles.includes(Role.ACCOUNT_MANAGER) &&
-      loan.author.user.username !== user.username
+      !tontineRoles.includes(Role.PRESIDENT) &&
+      !tontineRoles.includes(Role.ACCOUNT_MANAGER) &&
+      loan.author?.user?.username !== user.username
     ) {
       throw new BadRequestException('You are not the author of this loan');
     }
@@ -140,8 +182,8 @@ export class LoanService {
     return this.dataSource.getRepository(Loan).delete(id);
   }
 
-  async vote(id: number, user: User) {
-    const loan = await this.findOne(id);
+  async vote(id: number, user: User, tontineId: number) {
+    const loan = await this.findOne(id, tontineId);
     if (!loan) {
       throw new BadRequestException('Loan not found');
     }
