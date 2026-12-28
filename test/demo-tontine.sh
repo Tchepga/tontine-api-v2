@@ -2,11 +2,13 @@
 # Crée puis supprime le compte de démonstration sur une base MySQL vide et
 # temporaire. Réservé aux tests automatiques : le nom de la base est imposé.
 set -euo pipefail
-export DB_HOST=127.0.0.1 DB_PORT="${TEST_MYSQL_PORT:?}" DB_USERNAME=root DB_PASSWORD='' DB_DATABASE=tontine_demo_ci
+export DB_HOST=127.0.0.1 DB_PORT="${TEST_MYSQL_PORT:?}" DB_USERNAME=demo DB_DATABASE=tontine_demo_ci
 export NODE_ENV=production DB_SYNCHRONIZE=false PORT=8099
 JWT_SECRET="$(openssl rand -hex 32)"
 DEFAULT_PASSWORD="$(openssl rand -hex 12)"
-export JWT_SECRET DEFAULT_PASSWORD
+# L'API remplace un mot de passe vide par une valeur par défaut.
+DB_PASSWORD="$(openssl rand -hex 12)"
+export JWT_SECRET DEFAULT_PASSWORD DB_PASSWORD
 work="$(mktemp -d)"
 api=http://127.0.0.1:$PORT
 sql() { mysql -h "$DB_HOST" -P "$DB_PORT" -u root -N -B "$DB_DATABASE" -e "$1"; }
@@ -15,7 +17,7 @@ expect() {
   if [ "$got" = "$3" ]; then echo "✓ $1"; else echo "✗ $1 : « $got » au lieu de « $3 »"; exit 1; fi
 }
 
-mysql -h "$DB_HOST" -P "$DB_PORT" -u root -e "CREATE DATABASE $DB_DATABASE"
+mysql -h "$DB_HOST" -P "$DB_PORT" -u root -e "CREATE DATABASE $DB_DATABASE; CREATE USER demo IDENTIFIED BY '$DB_PASSWORD'; GRANT ALL ON $DB_DATABASE.* TO demo"
 npm run -s build:prod
 npm run -s migration:run:prod > /dev/null
 mkdir -p upload
