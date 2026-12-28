@@ -45,4 +45,4 @@ node -e 'const fs=require("fs");const [f,...logs]=process.argv.slice(1);const p=
 demo annuler
 expect 'tontine et versements supprimés' 'SELECT (SELECT COUNT(*) FROM tontine), (SELECT COUNT(*) FROM tontine_members_member)' $'0\t0'
 expect 'comptes fictifs fermés' "SELECT username FROM user WHERE username NOT LIKE 'ancien-membre-%'" nadia.fotso
-echo "Restes : $(sql 'SELECT (SELECT COUNT(*) FROM deposit), (SELECT COUNT(*) FROM event), (SELECT COUNT(*) FROM rapport_meeting), (SELECT COUNT(*) FROM part_order), (SELECT COUNT(*) FROM cash_flow)' ) (versements, événements, rapports, ordre, caisse)"
+expect 'aucun reste, sauf une caisse vide' 'SELECT (SELECT COUNT(*) FROM deposit), (SELECT COUNT(*) FROM event), (SELECT COUNT(*) FROM rapport_meeting), (SELECT COUNT(*) FROM part_order), (SELECT SUM(amount) FROM cash_flow)' $'0\t0\t0\t0\t0'

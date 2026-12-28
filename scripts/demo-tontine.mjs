@@ -270,10 +270,26 @@ async function undo() {
     if (current.title !== TITLE) {
       throw new Error('Cette tontine ne porte plus le nom attendu : arrêt.');
     }
-    await call('DELETE', `/tontine/${state.tontineId}`, {
-      token,
-      tontineId: state.tontineId,
-    });
+    // Supprimer la tontine laisserait en base ses versements et son ordre.
+    const context = { token, tontineId: state.tontineId };
+    const base = `/tontine/${state.tontineId}`;
+    for (;;) {
+      const { items } = await call('GET', `${base}/deposit?limit=50`, context);
+      if (!items.length) break;
+      for (const { id } of items) {
+        await call('DELETE', `${base}/deposit/${id}`, context);
+      }
+    }
+    for (const [list, path] of [
+      [`/event/tontine/${state.tontineId}`, '/event'],
+      [`${base}/rapport`, `${base}/rapport`],
+      [`${base}/config/part-order`, `${base}/config/part-order`],
+    ]) {
+      for (const { id } of await call('GET', list, context)) {
+        await call('DELETE', `${path}/${id}`, context);
+      }
+    }
+    await call('DELETE', base, context);
     state.tontineId = null;
     write(state);
   }
