@@ -153,6 +153,83 @@ describe('Fonds sur MySQL', () => {
     expect((await service.getDeposits(1, 'awa')).fundTotal).toBe(60);
   });
 
+  describe('répartition après un changement', () => {
+    const { APPROVED, PENDING, REJECTED } = StatusDeposit;
+    const declare = (creationDate: string, status = PENDING) =>
+      service.createDeposit(
+        1,
+        {
+          amount: 110,
+          memberId: 2,
+          reasons: 'VERSEMENT',
+          currency: 'EUR',
+          creationDate,
+        } as CreateDepositDto,
+        status,
+        user,
+      );
+    const withheld = async (...ids: number[]) =>
+      (
+        await rows(
+          `SELECT fundAmount FROM deposit WHERE id IN (${ids.join()}) ORDER BY id`,
+        )
+      ).map((d) => d.fundAmount);
+
+    it('un rejet, puis un rétablissement', async () => {
+      const a = await declare('2027-03-05T00:00:00.000Z');
+      const b = await declare('2027-03-06T00:00:00.000Z');
+      const balance = (await cash()).amount;
+      expect(await withheld(a.id, b.id)).toEqual([10, 0]);
+      await service.updateDepositStatus(1, a.id, REJECTED, user);
+      const saved = await service.updateDepositStatus(1, b.id, APPROVED, user);
+      expect(saved.fundAmount).toBe(10);
+      expect(await withheld(a.id, b.id)).toEqual([0, 10]);
+      expect((await cash()).amount).toBe(balance + 110);
+      await service.updateDepositStatus(1, a.id, PENDING, user);
+      expect(await withheld(a.id, b.id)).toEqual([0, 10]);
+    });
+
+    it('une suppression et un changement de mois', async () => {
+      const a = await declare('2027-04-05T00:00:00.000Z');
+      const b = await declare('2027-04-06T00:00:00.000Z');
+      const c = await declare('2027-04-07T00:00:00.000Z');
+      await service.removeDeposit(1, a.id, user);
+      expect(await withheld(b.id, c.id)).toEqual([10, 0]);
+      await service.updateDeposit(
+        1,
+        b.id,
+        { creationDate: '2027-05-06T00:00:00.000Z' } as never,
+        user,
+        true,
+      );
+      expect(await withheld(b.id, c.id)).toEqual([10, 10]);
+    });
+
+    it('deux versements simultanés ne retiennent le fonds qu’une fois', async () => {
+      const before = (await cash()).amount;
+      const paid = await Promise.all(
+        [5, 6, 7].map((day) =>
+          declare(`2027-06-0${day}T00:00:00.000Z`, APPROVED),
+        ),
+      );
+      const shares = await withheld(...paid.map((d) => d.id));
+      expect(shares.reduce((a, b) => a + b, 0)).toBe(10);
+      expect((await cash()).amount).toBe(before + 330);
+    });
+
+    it('une erreur annule tout', async () => {
+      const a = await declare('2027-07-05T00:00:00.000Z', APPROVED);
+      const before = [await cash(), await oldColumns()];
+      const spy = jest
+        .spyOn(service as any, 'recalculateCashflow')
+        .mockRejectedValueOnce(new Error('panne'));
+      await expect(service.removeDeposit(1, a.id, user)).rejects.toThrow('panne');
+      spy.mockRestore();
+      expect([await cash(), await oldColumns()]).toEqual(before);
+      expect(await withheld(a.id)).toEqual([10]);
+    });
+  });
+
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
     await db.undoLastMigration();

@@ -60,29 +60,36 @@ export function periodKey(date: Date, period: LoopPeriod): string {
 }
 
 /**
- * Part du fonds retenue sur un versement : le fonds est pris en premier, et une
- * seule fois par période. `others` : autres versements du même membre.
+ * Répartit le fonds d'une période entre les versements d'un même membre : il
+ * est pris en premier, sans jamais dépasser le dû. Les versements validés
+ * passent avant ceux en attente, puis les plus anciens d'abord.
  *
- * `deposit.fundDue` est figé à la création, donc un changement de réglage ne
- * modifie jamais un ancien versement.
+ * Le résultat dépend seulement des versements présents, pas de l'ordre des
+ * rejets, suppressions ou modifications. `fundDue` est figé à la création : un
+ * versement d'avant l'activation (0) n'est jamais modifié.
+ *
+ * Renvoie les versements dont la part a changé.
  */
-export function computeFundAmount(
-  deposit: Deposit,
-  others: Deposit[],
-  period: LoopPeriod,
-): number {
-  if (!isContribution(deposit)) {
-    return 0;
-  }
-  const key = periodKey(deposit.creationDate, period);
-  const alreadyWithheld = others
-    .filter(
-      (other) =>
-        other.id !== deposit.id &&
-        other.status !== StatusDeposit.REJECTED &&
-        periodKey(other.creationDate, period) === key,
-    )
-    .reduce((total, other) => total + fundOf(other), 0);
-  const missing = Math.max(0, (deposit.fundDue ?? 0) - alreadyWithheld);
-  return roundToCents(Math.min(deposit.amount, missing));
+export function distributeFund(periodDeposits: Deposit[]): Deposit[] {
+  const counts = (deposit: Deposit) => deposit.status !== StatusDeposit.REJECTED;
+  const rank = (deposit: Deposit) =>
+    deposit.status === StatusDeposit.APPROVED ? 0 : 1;
+  let withheld = periodDeposits
+    .filter((deposit) => counts(deposit) && isFundDeposit(deposit))
+    .reduce((total, deposit) => total + deposit.amount, 0);
+
+  return periodDeposits
+    .filter((deposit) => deposit.fundDue > 0)
+    .sort((a, b) => rank(a) - rank(b) || a.id - b.id)
+    .filter((deposit) => {
+      const missing = Math.max(0, deposit.fundDue - withheld);
+      const share =
+        counts(deposit) && isContribution(deposit)
+          ? roundToCents(Math.min(deposit.amount, missing))
+          : 0;
+      withheld += share;
+      const changed = share !== deposit.fundAmount;
+      deposit.fundAmount = share;
+      return changed;
+    });
 }

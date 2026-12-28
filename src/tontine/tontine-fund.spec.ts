@@ -58,10 +58,12 @@ describe('Fonds configurable', () => {
       [CashFlow, { findOne: async () => cashFlow, save: async (c) => c }],
       [ConfigTontine, { findOne: async () => config, save: async (c) => c }],
     ]);
+    const dataSource = {
+      transaction: async (run) => run(dataSource),
+      getRepository: (entity) => repositories.get(entity),
+    };
     service = new TontineService(
-      {
-        getRepository: (entity) => repositories.get(entity),
-      } as unknown as DataSource,
+      dataSource as unknown as DataSource,
       { findByUsername: async () => ({ id: 1 }) } as unknown as MemberService,
       { create: jest.fn() } as unknown as NotificationService,
     );
@@ -87,16 +89,21 @@ describe('Fonds configurable', () => {
       memberId = 2,
       reasons = 'VERSEMENT',
       date = '2026-12-05T00:00:00.000Z',
+      status = StatusDeposit.APPROVED,
     } = {},
   ) =>
     service.createDeposit(
       1,
       { amount, memberId, reasons, creationDate: date } as CreateDepositDto,
-      StatusDeposit.APPROVED,
+      status,
       user,
     );
   const edit = (deposit: Deposit, changes: Partial<CreateDepositDto>) =>
     service.updateDeposit(1, deposit.id, changes as CreateDepositDto, user, true);
+
+  const setStatus = (deposit: Deposit, status: StatusDeposit) =>
+    service.updateDepositStatus(1, deposit.id, status, user);
+  const withheld = () => deposits.map((deposit) => deposit.fundAmount);
 
   it('retient le fonds, compris dans le montant versé et dans le solde', async () => {
     const deposit = await pay(110);
@@ -180,8 +187,9 @@ describe('Fonds configurable', () => {
     const first = await pay(110);
     await service.updateDepositStatus(1, first.id, StatusDeposit.REJECTED, user);
     expect((await pay(110)).fundAmount).toBe(10);
-    await service.updateDepositStatus(1, first.id, StatusDeposit.APPROVED, user);
     expect(first.fundAmount).toBe(0);
+    await service.updateDepositStatus(1, first.id, StatusDeposit.APPROVED, user);
+    expect(withheld()).toEqual([10, 0]);
     expect(await service['fundTotalOf'](cashFlow.id)).toBe(10);
   });
 
@@ -189,6 +197,98 @@ describe('Fonds configurable', () => {
     const first = await pay(110);
     await service.removeDeposit(1, first.id, user);
     expect((await pay(110)).fundAmount).toBe(10);
+  });
+
+  describe('versement déclaré deux fois', () => {
+    const { APPROVED, PENDING, REJECTED } = StatusDeposit;
+    let first: Deposit;
+    let second: Deposit;
+
+    beforeEach(async () => {
+      first = await pay(110, { status: PENDING });
+      second = await pay(110, { status: PENDING });
+      expect(withheld()).toEqual([10, 0]);
+    });
+
+    const expectFundOn = async (deposit: Deposit) => {
+      expect(deposit.fundAmount).toBe(10);
+      expect(await service['fundTotalOf'](cashFlow.id)).toBe(10);
+      expect(cashFlow.amount).toBe(110);
+    };
+
+    it('le rejet du premier passe le fonds au second', async () => {
+      await setStatus(first, REJECTED);
+      await setStatus(second, APPROVED);
+      await expectFundOn(second);
+    });
+
+    it('même résultat dans l’ordre inverse', async () => {
+      await setStatus(second, APPROVED);
+      await setStatus(first, REJECTED);
+      await expectFundOn(second);
+      expect(first.fundAmount).toBe(0);
+    });
+
+    it('le versement validé porte le fonds, même si l’autre attend', async () => {
+      await setStatus(second, APPROVED);
+      await expectFundOn(second);
+      expect(first.fundAmount).toBe(0);
+    });
+
+    it('la suppression du premier passe le fonds au second', async () => {
+      await service.removeDeposit(1, first.id, user);
+      await setStatus(second, APPROVED);
+      await expectFundOn(second);
+    });
+
+    it('le rejet du second ne change rien au premier', async () => {
+      await setStatus(second, REJECTED);
+      await setStatus(first, APPROVED);
+      await expectFundOn(first);
+    });
+
+    it('suit la baisse du montant et le changement de motif', async () => {
+      await edit(first, { amount: 4 });
+      expect(withheld()).toEqual([4, 6]);
+      await edit(first, { reasons: 'SANCTION' });
+      expect(withheld()).toEqual([0, 10]);
+    });
+
+    it('répartit l’ancienne et la nouvelle période', async () => {
+      const january = await pay(110, { date: '2027-01-05T00:00:00.000Z' });
+      await edit(first, { creationDate: '2027-01-20T00:00:00.000Z' } as never);
+      expect(second.fundAmount).toBe(10);
+      // Janvier : le versement validé garde le fonds.
+      expect(january.fundAmount).toBe(10);
+      expect(first.fundAmount).toBe(0);
+    });
+
+    it('tient compte d’un ancien fonds versé à part', async () => {
+      const fund = await pay(6, { reasons: 'Fond Décembre' });
+      expect(withheld()).toEqual([4, 0, 0]);
+      await setStatus(first, REJECTED);
+      expect(withheld()).toEqual([0, 4, 0]);
+      await setStatus(fund, REJECTED);
+      expect(withheld()).toEqual([0, 10, 0]);
+    });
+
+    it('ne touche ni aux autres membres ni aux versements antérieurs', async () => {
+      const other = await pay(220, { memberId: 1 });
+      config.fundEnabled = false;
+      const old = await pay(100);
+      config.fundEnabled = true;
+      await setStatus(first, REJECTED);
+      expect(other.fundAmount).toBe(20);
+      expect(old).toMatchObject({ amount: 100, fundDue: 0, fundAmount: 0 });
+    });
+
+    it('ne dépasse jamais le plus grand dû figé', async () => {
+      config.fundPerShare = 25;
+      await pay(110, { status: PENDING });
+      expect(withheld()).toEqual([10, 0, 15]);
+      await setStatus(first, REJECTED);
+      expect(withheld()).toEqual([0, 10, 15]);
+    });
   });
 
   it('refuse un fonds activé sans montant', async () => {

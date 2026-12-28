@@ -61,6 +61,7 @@ describe('Solde reporté après redémarrage', () => {
       [ConfigTontine, { findOne: async () => ({ id: 3, rateMaps: [] }) }],
     ]);
     const dataSource = {
+      transaction: async (run) => run(dataSource),
       getRepository: (entity) =>
         repositories.get(entity) ?? { findOne: async () => member },
       createQueryRunner: () => ({

@@ -56,6 +56,7 @@ describe('TontineService', () => {
       },
     }),
     getRepository: jest.fn().mockReturnValue(createMockRepository()),
+    transaction: jest.fn((run) => run(mockDataSource)),
   };
 
   const mockMemberService = {

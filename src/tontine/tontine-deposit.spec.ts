@@ -106,11 +106,13 @@ describe('Versements', () => {
         findOne: async () => cashflow,
         save: async (c) => c,
       };
+      const dataSource = {
+        transaction: async (run) => run(dataSource),
+        getRepository: (entity) =>
+          entity === Deposit ? depositRepository : cashflowRepository,
+      };
       service = new TontineService(
-        {
-          getRepository: (entity) =>
-            entity === Deposit ? depositRepository : cashflowRepository,
-        } as unknown as DataSource,
+        dataSource as unknown as DataSource,
         { findByUsername: async () => ({ id: 5 }) } as unknown as MemberService,
         { create: jest.fn() } as unknown as NotificationService,
       );
