@@ -7,6 +7,7 @@ on:
   push:
     branches:
       - master
+      - 'claude/**'
 
 jobs:
   test:
@@ -30,3 +31,37 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  migrations:
+    name: Migrations sur une base MySQL temporaire
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MYSQL_DATABASE: tontine_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Migrations et fonds
+        run: npm run test:mysql
+        env:
+          TEST_MYSQL_PORT: '3306'

@@ -6,4 +6,6 @@ export interface PaginatedDepositsResponse {
   page: number;
   limit: number;
   hasMore: boolean;
+  /** Fonds validé de toute la tontine, compris dans le solde. */
+  fundTotal: number;
 }

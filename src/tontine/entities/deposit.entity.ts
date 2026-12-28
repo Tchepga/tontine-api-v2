@@ -11,6 +11,14 @@ export class Deposit {
   @Column({ type: 'double' })
   amount: number;
 
+  /** Fonds dû pour la période, figé à la création du versement. */
+  @Column({ type: 'double', default: 0 })
+  fundDue: number;
+
+  /** Part de `amount` qui va au fonds, calculée par le serveur. */
+  @Column({ type: 'double', default: 0 })
+  fundAmount: number;
+
   @ManyToOne(() => Member, (member) => member.deposits)
   author: Member;
 
