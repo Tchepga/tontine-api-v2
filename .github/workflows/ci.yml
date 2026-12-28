@@ -65,3 +65,8 @@ jobs:
         run: npm run test:mysql
         env:
           TEST_MYSQL_PORT: '3306'
+
+      - name: Compte de démonstration
+        run: bash test/demo-tontine.sh
+        env:
+          TEST_MYSQL_PORT: '3306'
