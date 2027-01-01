@@ -10,6 +10,7 @@ import { ConfigTontine } from '../tontine/entities/config-tontine.entity';
 import { Deposit } from '../tontine/entities/deposit.entity';
 import { MemberRole } from '../tontine/entities/member-role.entity';
 import { PartOrder } from '../tontine/entities/part-order.entity';
+import { PotDistribution } from '../tontine/entities/pot-distribution.entity';
 import { RapportMeeting } from '../tontine/entities/rapport-meeting.entity';
 import { RateMap } from '../tontine/entities/rate-map.entity';
 import { Sanction } from '../tontine/entities/sanction.entity';
@@ -31,6 +32,7 @@ const entities = [
   Event,
   Notification,
   PartOrder,
+  PotDistribution,
   RateMap,
 ];
 

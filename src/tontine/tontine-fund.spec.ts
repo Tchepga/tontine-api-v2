@@ -8,6 +8,7 @@ import { CreateConfigTontineDto } from './dto/create-tontine.dto';
 import { CashFlow } from './entities/cashflow.entity';
 import { ConfigTontine } from './entities/config-tontine.entity';
 import { Deposit } from './entities/deposit.entity';
+import { PotDistribution } from './entities/pot-distribution.entity';
 import { StatusDeposit } from './enum/status-deposit';
 import { TontineStatus } from './enum/tontine-status';
 import { TontineService } from './tontine.service';
@@ -55,6 +56,7 @@ describe('Fonds configurable', () => {
           },
         },
       ],
+      [PotDistribution, { find: async () => [] }],
       [CashFlow, { findOne: async () => cashFlow, save: async (c) => c }],
       [ConfigTontine, { findOne: async () => config, save: async (c) => c }],
     ]);

@@ -6,6 +6,7 @@ import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
 import { CreateDepositDto } from 'src/tontine/dto/create-deposit.dto';
 import { StatusDeposit } from 'src/tontine/enum/status-deposit';
+import { Tontine } from 'src/tontine/entities/tontine.entity';
 import { TontineService } from 'src/tontine/tontine.service';
 
 /**
@@ -47,8 +48,9 @@ describe('Fonds sur MySQL', () => {
     );
     if (Number(tables) > 0) throw new Error('La base de test doit être vide.');
 
-    // Base d'aujourd'hui, avant la nouvelle migration.
+    // Base d'avant le fonds et la remise du pot.
     await db.runMigrations();
+    await db.undoLastMigration();
     await db.undoLastMigration();
 
     await rows(
@@ -106,6 +108,14 @@ describe('Fonds sur MySQL', () => {
       contributionPerShare: null,
       fundEnabled: 0,
       fundPerShare: null,
+    });
+    const [{ config: loaded }] = await db
+      .getRepository(Tontine)
+      .find({ relations: ['config'] });
+    expect(loaded).toMatchObject({
+      reminderMissingDepositsEnabled: true,
+      reminderDaysBefore: 3,
+      potDistributionEnabled: false,
     });
   });
 
@@ -230,8 +240,81 @@ describe('Fonds sur MySQL', () => {
     });
   });
 
+  describe('remise du pot', () => {
+    const clea = { username: 'clea' } as User;
+    const give = (amount: number, period: string, recipientId = 2) =>
+      service.createDistribution(1, { recipientId, amount, period }, user);
+    const balance = async () => (await cash()).amount;
+
+    it('est refusée tant que la tontine ne l’a pas activée', async () => {
+      const before = await balance();
+      await expect(give(100, '2026-12-05')).rejects.toThrow("n'est pas activé");
+      expect(await balance()).toBe(before);
+      await service.updateConfig(1, { potDistributionEnabled: true } as never);
+    });
+
+    it('baisse le solde, qui reste juste après un nouveau versement', async () => {
+      const before = await balance();
+      const saved = await give(1200.5, '2026-12-05');
+      expect(saved).toMatchObject({
+        amount: 1200.5,
+        currency: 'EUR',
+        confirmedAt: null,
+        recipient: { id: 2, firstname: 'Clea' },
+        distributedBy: { id: 1, firstname: 'Awa' },
+      });
+      expect(await balance()).toBeCloseTo(before - 1200.5, 2);
+      await service.createDeposit(
+        1,
+        {
+          amount: 50,
+          memberId: 1,
+          reasons: 'AUTRE',
+          currency: 'EUR',
+        } as CreateDepositDto,
+        StatusDeposit.APPROVED,
+        user,
+      );
+      expect(await balance()).toBeCloseTo(before - 1150.5, 2);
+    });
+
+    it('refuse un doublon, un pot trop grand et un membre inconnu', async () => {
+      const before = await balance();
+      await expect(give(10, '2026-12-28')).rejects.toThrow('déjà noté');
+      await expect(give(before + 1, '2027-01-05')).rejects.toThrow('dépasse');
+      await expect(give(10, '2027-01-05', 99)).rejects.toThrow("n'appartient pas");
+      expect(await balance()).toBe(before);
+    });
+
+    it('deux enregistrements simultanés n’en gardent qu’un', async () => {
+      const before = await balance();
+      const results = await Promise.allSettled([
+        give(100, '2027-02-05'),
+        give(100, '2027-02-05'),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(await balance()).toBeCloseTo(before - 100, 2);
+    });
+
+    it('seul le bénéficiaire confirme, et l’annulation rend le montant', async () => {
+      const [last] = await service.getDistributions(1, 'clea');
+      expect(last.recipient).toEqual({ id: 2, firstname: 'Clea', lastname: 'C' });
+      await expect(service.confirmDistribution(1, last.id, user)).rejects.toThrow(
+        'Seul le bénéficiaire',
+      );
+      await service.confirmDistribution(1, last.id, clea);
+      const before = await balance();
+      const [confirmed] = await service.getDistributions(1, 'awa');
+      expect(confirmed.confirmedAt).toBeInstanceOf(Date);
+      await service.removeDistribution(1, last.id, user);
+      expect(await balance()).toBeCloseTo(before + 100, 2);
+      expect(await service.getDistributions(1, 'awa')).toHaveLength(1);
+    });
+  });
+
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
+    await db.undoLastMigration();
     await db.undoLastMigration();
     expect([await cash(), await oldColumns()]).toEqual(before);
   });

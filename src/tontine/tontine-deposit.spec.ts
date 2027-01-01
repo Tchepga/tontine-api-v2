@@ -11,6 +11,7 @@ import { CreateDepositDto } from './dto/create-deposit.dto';
 import { Loan } from 'src/loan/entities/loan.entity';
 import { CashFlow } from './entities/cashflow.entity';
 import { Deposit } from './entities/deposit.entity';
+import { PotDistribution } from './entities/pot-distribution.entity';
 import { StatusDeposit } from './enum/status-deposit';
 import { TontineStatus } from './enum/tontine-status';
 import { TontineController } from './tontine.controller';
@@ -109,7 +110,11 @@ describe('Versements', () => {
       const dataSource = {
         transaction: async (run) => run(dataSource),
         getRepository: (entity) =>
-          entity === Deposit ? depositRepository : cashflowRepository,
+          entity === Deposit
+            ? depositRepository
+            : entity === PotDistribution
+              ? { find: async () => [] }
+              : cashflowRepository,
       };
       service = new TontineService(
         dataSource as unknown as DataSource,
