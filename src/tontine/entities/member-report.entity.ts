@@ -6,7 +6,7 @@ import { Tontine } from './tontine.entity';
 /**
  * Signalement d'un membre, lu par le bureau de la tontine. Il n'est jamais
  * effacé : on le retire, avec la date et l'auteur du retrait. Si le partage est
- * activé, son motif avertit aussi les autres tontines (voir le service).
+ * activé, il avertit aussi les autres tontines (voir le service).
  */
 @Entity()
 export class MemberReport {
@@ -23,6 +23,10 @@ export class MemberReport {
   @Column({ default: false })
   excluded: boolean;
 
+  /** Sanction d'origine. Sans clé étrangère : une sanction peut être effacée. */
+  @Column({ type: 'int', nullable: true })
+  sanctionId: number | null;
+
   @Column({ type: 'datetime' })
   createdAt: Date;
 
@@ -30,7 +34,7 @@ export class MemberReport {
   withdrawnAt: Date | null;
 
   /**
-   * Date à partir de laquelle le motif avertit les autres tontines. Vide si le
+   * Date à partir de laquelle il compte dans l'avertissement aux autres tontines. Vide si le
    * membre n'a pas été informé de ce partage : il n'est alors jamais partagé.
    */
   @Column({ type: 'datetime', nullable: true })

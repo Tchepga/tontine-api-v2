@@ -4,6 +4,8 @@ export enum ReportReason {
   ABSENCE = 'ABSENCE',
   RULES = 'RULES',
   OTHER = 'OTHER',
+  /** Créé par l'API avec une suspension ou une exclusion, jamais choisi. */
+  SANCTION = 'SANCTION',
 }
 
 export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
@@ -12,4 +14,5 @@ export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
   [ReportReason.ABSENCE]: 'absences répétées',
   [ReportReason.RULES]: 'non-respect des règles',
   [ReportReason.OTHER]: 'autre motif',
+  [ReportReason.SANCTION]: 'sanction',
 };

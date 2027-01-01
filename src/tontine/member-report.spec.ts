@@ -13,7 +13,7 @@ describe('Signalement des membres', () => {
     expect(roles('createMemberReport')).toEqual([Role.OFFICE_MANAGER]);
     expect(roles('withdrawMemberReport')).toEqual([Role.OFFICE_MANAGER]);
     expect(roles('maintainMemberReport')).toEqual([Role.OFFICE_MANAGER]);
-    expect(roles('getMemberWarnings')).toEqual([Role.PRESIDENT]);
+    expect(roles('getMemberWarning')).toEqual([Role.PRESIDENT]);
     expect(roles('excludeMember')).toEqual([Role.PRESIDENT]);
   });
 
@@ -39,6 +39,7 @@ describe('Signalement des membres', () => {
 
     it.each([
       { reason: 'INCONNU' },
+      { reason: 'SANCTION' },
       { reason: 'OTHER' },
       { reason: 'OTHER', description: '' },
       { reason: 'LATE', description: 'x'.repeat(501) },

@@ -9,7 +9,8 @@ import { MailService } from 'src/mail/mail.service';
 import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { MemberReportReasonDto } from './dto/create-member-report.dto';
 import { MemberReport } from './entities/member-report.entity';
-import { REPORT_REASON_LABELS } from './enum/report-reason';
+import { Sanction } from './entities/sanction.entity';
+import { REPORT_REASON_LABELS, ReportReason } from './enum/report-reason';
 import { TontineService } from './tontine.service';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -24,6 +25,17 @@ export const SHARE_DAYS = 365;
  */
 export const isSharingEnabled = () =>
   process.env.SHARED_MEMBER_REPORTS === 'true';
+
+const EXCLUSION = 'EXCLUSION';
+/** Types envoyés par l'application. */
+const SERIOUS_SANCTIONS = ['SUSPENSION', EXCLUSION];
+
+export interface MemberWarning {
+  /** Signalements, sans compter les sanctions. */
+  reports: number;
+  excluded: boolean;
+  sanctioned: boolean;
+}
 
 /** Signalements de membres. RolesGuard réserve la liste au bureau. */
 @Injectable()
@@ -49,12 +61,15 @@ export class MemberReportService {
   }
 
   /**
-   * Avertissement avant d'ajouter ce compte : motif, date et exclusion, sans
-   * texte libre, ni auteur, ni tontine d'origine. Le compte est désigné par son
-   * identifiant exact : ni le nom ni le téléphone ne prouvent une identité.
+   * Avertissement avant d'ajouter ce compte : combien de signalements, et s'il
+   * a été exclu ou sanctionné. Ni motif, ni date, ni auteur, ni tontine. Le
+   * compte est désigné par son identifiant exact : ni le nom ni le téléphone ne
+   * prouvent une identité.
    */
-  async findWarnings(username: string) {
-    if (!isSharingEnabled()) return [];
+  async findWarning(username: string): Promise<MemberWarning> {
+    if (!isSharingEnabled()) {
+      return { reports: 0, excluded: false, sanctioned: false };
+    }
     const now = Date.now();
     const reports = await this.dataSource.getRepository(MemberReport).find({
       where: {
@@ -62,20 +77,19 @@ export class MemberReportService {
         withdrawnAt: IsNull(),
         createdAt: MoreThan(new Date(now - SHARE_DAYS * DAY)),
       },
-      order: { id: 'DESC' },
     });
-    return reports
-      .filter(
-        ({ shareFrom, contestedAt, maintainedAt }) =>
-          shareFrom &&
-          shareFrom.getTime() <= now &&
-          (!contestedAt || maintainedAt),
-      )
-      .map(({ reason, excluded, createdAt }) => ({
-        reason,
-        excluded,
-        createdAt,
-      }));
+    const shown = reports.filter(
+      ({ shareFrom, contestedAt, maintainedAt }) =>
+        shareFrom &&
+        shareFrom.getTime() <= now &&
+        (!contestedAt || maintainedAt),
+    );
+    const sanctions = shown.filter((r) => r.reason === ReportReason.SANCTION);
+    return {
+      reports: shown.length - sanctions.length,
+      excluded: shown.some((r) => r.excluded),
+      sanctioned: sanctions.length > 0,
+    };
   }
 
   /** Signalements partageables qui visent la personne connectée. */
@@ -196,6 +210,57 @@ export class MemberReportService {
     return { success: true };
   }
 
+  /**
+   * Une suspension ou une exclusion compte aussi dans l'avertissement, avec les
+   * mêmes protections. Pas une amende ni un simple rappel : trop peu graves. À
+   * appeler après chaque changement de la sanction. Un échec ne l'annule pas.
+   */
+  async syncSanction(
+    tontineId: number,
+    sanctionId: number,
+    username: string,
+  ): Promise<void> {
+    try {
+      const repository = this.dataSource.getRepository(MemberReport);
+      const sanction = await this.dataSource.getRepository(Sanction).findOne({
+        where: { id: sanctionId, tontine: { id: tontineId } },
+        relations: ['sanctionedMembers'],
+      });
+      const member = sanction?.sanctionedMembers?.[0];
+      const where = { sanctionId, tontine: { id: tontineId } };
+      if (!member || !SERIOUS_SANCTIONS.includes(sanction.type)) {
+        const author = await this.findAuthor(username);
+        await repository.update(
+          { ...where, withdrawnAt: IsNull() },
+          { withdrawnAt: new Date(), withdrawnBy: { id: author.id } },
+        );
+        return;
+      }
+      const excluded = sanction.type === EXCLUSION;
+      if (await repository.existsBy(where)) {
+        await repository.update(where, { excluded });
+        return;
+      }
+      if (!isSharingEnabled()) return;
+      const dto = {
+        reason: ReportReason.SANCTION,
+        description: sanction.description.slice(0, 500),
+      };
+      await this.save(
+        this.dataSource.manager,
+        tontineId,
+        member.id,
+        dto,
+        username,
+        excluded,
+        sanctionId,
+      );
+      this.inform(member.id, tontineId, dto);
+    } catch (error) {
+      console.error(error);
+    }
+  }
+
   /** Possible aussi sur une tontine clôturée : le membre peut y contester. */
   private async assertCanDecide(
     tontineId: number,
@@ -230,6 +295,7 @@ export class MemberReportService {
     { reason, description }: MemberReportReasonDto,
     username: string,
     excluded: boolean,
+    sanctionId: number | null = null,
   ) {
     const tontine = await this.tontineService.assertTontineWritable(tontineId);
     const member = tontine.members.find((m) => m.id === memberId);
@@ -249,6 +315,7 @@ export class MemberReportService {
       reason,
       description: description ?? null,
       excluded,
+      sanctionId,
       createdAt: new Date(now),
       withdrawnAt: null,
       shareFrom: isSharingEnabled() ? new Date(now + CONTEST_DAYS * DAY) : null,

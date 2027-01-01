@@ -1,5 +1,5 @@
 import {
-  IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsString,
@@ -8,9 +8,13 @@ import {
 } from 'class-validator';
 import { ReportReason } from '../enum/report-reason';
 
+const CHOSEN_REASONS = Object.values(ReportReason).filter(
+  (reason) => reason !== ReportReason.SANCTION,
+);
+
 /** Motif du signalement. Un motif « autre » doit être expliqué. */
 export class MemberReportReasonDto {
-  @IsEnum(ReportReason, { message: 'Motif de signalement invalide' })
+  @IsIn(CHOSEN_REASONS, { message: 'Motif de signalement invalide' })
   reason: ReportReason;
 
   @ValidateIf(

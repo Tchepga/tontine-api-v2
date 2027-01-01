@@ -236,8 +236,8 @@ export class TontineController {
   @Roles(Role.PRESIDENT)
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  getMemberWarnings(@Param('username') username: string) {
-    return this.memberReportService.findWarnings(username);
+  getMemberWarning(@Param('username') username: string) {
+    return this.memberReportService.findWarning(username);
   }
 
   @Patch(':id/member-report/:reportId/maintain')
@@ -378,27 +378,55 @@ export class TontineController {
 
   @Post(':id/sanction')
   @Roles(Role.OFFICE_MANAGER)
-  createSanction(@Param('id') id: string, @Body() sanction: CreateSanctionDto) {
-    return this.tontineService.createSanction(+id, sanction);
+  async createSanction(
+    @Param('id') id: string,
+    @Body() sanction: CreateSanctionDto,
+    @Req() req: any,
+  ) {
+    const saved = await this.tontineService.createSanction(+id, sanction);
+    await this.memberReportService.syncSanction(
+      +id,
+      saved.id,
+      req.user.username,
+    );
+    return saved;
   }
 
   @Patch(':id/sanction/:sanctionId')
   @Roles(Role.OFFICE_MANAGER)
-  updateSanction(
+  async updateSanction(
     @Param('id') id: string,
     @Param('sanctionId') sanctionId: string,
-    @Body() sanction: any
+    @Body() sanction: any,
+    @Req() req: any,
   ) {
-    return this.tontineService.updateSanction(+id, +sanctionId, sanction);
+    const saved = await this.tontineService.updateSanction(
+      +id,
+      +sanctionId,
+      sanction,
+    );
+    await this.memberReportService.syncSanction(
+      +id,
+      +sanctionId,
+      req.user.username,
+    );
+    return saved;
   }
 
   @Delete(':id/sanction/:sanctionId')
   @Roles(Role.OFFICE_MANAGER)
-  deleteSanction(
+  async deleteSanction(
     @Param('id') id: string,
-    @Param('sanctionId') sanctionId: string
+    @Param('sanctionId') sanctionId: string,
+    @Req() req: any,
   ) {
-    return this.tontineService.removeSanction(+id, +sanctionId);
+    const removed = await this.tontineService.removeSanction(+id, +sanctionId);
+    await this.memberReportService.syncSanction(
+      +id,
+      +sanctionId,
+      req.user.username,
+    );
+    return removed;
   }
 
   // Deposist part

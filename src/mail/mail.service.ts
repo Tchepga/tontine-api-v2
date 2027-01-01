@@ -171,9 +171,9 @@ export class MailService {
       '',
       `Le bureau de la tontine « ${params.tontineTitle} » a enregistré un signalement vous concernant. Motif : ${params.reason}.`,
       '',
-      `Dans ${params.contestDays} jours, ce motif sera montré au président d'une autre tontine s'il veut vous y ajouter. Il ne verra pas le nom de la tontine, ni d'autre détail.`,
+      `Dans ${params.contestDays} jours, si le président d'une autre tontine veut vous y ajouter, il verra que votre profil compte un signalement, une exclusion ou une sanction. Il ne verra ni le motif, ni la tontine.`,
       '',
-      "Si vous n'êtes pas d'accord, contestez dans l'application Thoua : Compte, puis « Signalements vous concernant ». Le motif ne sera plus montré tant que le bureau n'aura pas répondu.",
+      "Si vous n'êtes pas d'accord, contestez dans l'application Thoua : Compte, puis « Signalements vous concernant ». Il ne comptera plus tant que le bureau n'aura pas répondu.",
     ].join('\n');
     const { error } = await this.resend.emails.send({
       from: environment.mailConfig.fromEmail,
