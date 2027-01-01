@@ -4,8 +4,8 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * Ancienneté des membres. Ajoute une table vide : tant qu'elle l'est, aucune
  * part ne change.
  */
-export class MemberSeniority1798830000000 implements MigrationInterface {
-  name = 'MemberSeniority1798830000000';
+export class MemberSeniority1798833600000 implements MigrationInterface {
+  name = 'MemberSeniority1798833600000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(`

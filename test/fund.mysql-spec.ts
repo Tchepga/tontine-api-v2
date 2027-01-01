@@ -3,9 +3,13 @@ import { User } from 'src/authentification/entities/user.entity';
 import dataSourceFile from 'src/database/data-source';
 import { TontineFund1798408800000 } from 'src/database/migrations/1798408800000-TontineFund';
 import { RepairPotDistribution1798826400000 } from 'src/database/migrations/1798826400000-RepairPotDistribution';
+import { MemberReport1798830000000 } from 'src/database/migrations/1798830000000-MemberReport';
+import { MailService } from 'src/mail/mail.service';
 import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
 import { CreateDepositDto } from 'src/tontine/dto/create-deposit.dto';
+import { MemberReportService } from 'src/tontine/member-report.service';
+import { ReportReason } from 'src/tontine/enum/report-reason';
 import { StatusDeposit } from 'src/tontine/enum/status-deposit';
 import { Tontine } from 'src/tontine/entities/tontine.entity';
 import { TontineService } from 'src/tontine/tontine.service';
@@ -51,6 +55,7 @@ describe('Fonds sur MySQL', () => {
 
     // Base d'avant le fonds, la remise du pot et la désactivation.
     await db.runMigrations();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
@@ -397,6 +402,220 @@ describe('Fonds sur MySQL', () => {
     );
   });
 
+  describe('signalement des membres', () => {
+    const { UNPAID, OTHER } = ReportReason;
+    let reports: MemberReportService;
+    const NONE = { reports: 0, excluded: false, sanctioned: false };
+    const mail = { sendMemberReportEmail: jest.fn() };
+    const ids: Record<string, number> = { awa: 1, clea: 2, sam: 3 };
+
+    beforeAll(async () => {
+      await rows(
+        "INSERT INTO user (username, password, roles) VALUES ('sam', 'x', 'TONTINARD')",
+      );
+      await rows(
+        "INSERT INTO member (id, firstname, lastname, phone, country, userUsername) VALUES (3,'Sam','S','0','FR','sam')",
+      );
+      await rows(
+        'INSERT INTO tontine_members_member (tontineId, memberId) VALUES (1,3)',
+      );
+      await rows(
+        "INSERT INTO member_role (userUsername, tontineId, role) VALUES ('sam', 1, 'TONTINARD')",
+      );
+      reports = new MemberReportService(
+        db,
+        {
+          findByUsername: async (name: string) => ({
+            id: ids[name],
+            firstname: name,
+          }),
+          findOne: async () => ({ firstname: 'Sam', email: 'sam@test.fr' }),
+        } as unknown as MemberService,
+        service,
+        mail as unknown as MailService,
+      );
+    });
+
+    afterEach(() => delete process.env.SHARED_MEMBER_REPORTS);
+
+    it('signale, puis retire sans effacer', async () => {
+      const saved = await reports.create(1, 3, { reason: UNPAID }, 'awa');
+      expect((await reports.findAll(1)).items).toEqual([
+        {
+          id: saved.id,
+          reason: UNPAID,
+          description: null,
+          excluded: false,
+          createdAt: expect.any(Date),
+          contestedAt: null,
+          contestation: null,
+          maintainedAt: null,
+          member: { id: 3, firstname: 'Sam', lastname: 'S' },
+          author: { id: 1, firstname: 'Awa', lastname: 'A' },
+        },
+      ]);
+      await expect(reports.withdraw(1, saved.id, 'sam')).rejects.toThrow(
+        'vous concerne',
+      );
+      await expect(reports.withdraw(2, saved.id, 'awa')).rejects.toThrow();
+      await reports.withdraw(1, saved.id, 'clea');
+      expect((await reports.findAll(1)).items).toEqual([]);
+      await expect(reports.withdraw(1, saved.id, 'awa')).rejects.toThrow(
+        'introuvable',
+      );
+      expect(
+        await rows('SELECT withdrawnAt, withdrawnById FROM member_report'),
+      ).toEqual([{ withdrawnAt: expect.any(Date), withdrawnById: 2 }]);
+    });
+
+    it('refuse un non-membre et soi-même', async () => {
+      await expect(
+        reports.create(1, 99, { reason: UNPAID }, 'awa'),
+      ).rejects.toThrow("n'appartient pas");
+      await expect(
+        reports.exclude(1, 1, { reason: UNPAID }, 'awa'),
+      ).rejects.toThrow('vous-même');
+      expect((await reports.findAll(1)).items).toEqual([]);
+    });
+
+    it('exclut et signale ensemble, ou pas du tout', async () => {
+      const members = () =>
+        rows(
+          'SELECT memberId FROM tontine_members_member WHERE tontineId = 1 ORDER BY memberId',
+        );
+      const dto = { reason: OTHER, description: 'Parti sans payer' };
+      const spy = jest
+        .spyOn(service, 'removeMember')
+        .mockRejectedValueOnce(new Error('panne'));
+      await expect(reports.exclude(1, 3, dto, 'awa')).rejects.toThrow('panne');
+      spy.mockRestore();
+      expect((await reports.findAll(1)).items).toEqual([]);
+      expect(await members()).toHaveLength(3);
+
+      const before = [await cash(), await oldColumns()];
+      await reports.exclude(1, 3, dto, 'awa');
+      expect(await members()).toEqual([{ memberId: 1 }, { memberId: 2 }]);
+      expect(await service.getMemberRoles('sam', 1)).toEqual([]);
+      expect((await reports.findAll(1)).items).toMatchObject([
+        { ...dto, excluded: true, member: { id: 3, firstname: 'Sam' } },
+      ]);
+      expect([await cash(), await oldColumns()]).toEqual(before);
+    });
+
+    it('sans partage, aucun avertissement ni information', async () => {
+      expect(await reports.findWarning('sam')).toEqual(NONE);
+      expect(await reports.findMine('sam')).toEqual([]);
+      expect(mail.sendMemberReportEmail).not.toHaveBeenCalled();
+      // Activer plus tard ne partage pas les signalements déjà faits.
+      process.env.SHARED_MEMBER_REPORTS = 'true';
+      await rows("UPDATE member_report SET createdAt = '2026-12-01'");
+      expect(await reports.findWarning('sam')).toEqual(NONE);
+    });
+
+    it('avertit après le délai, sauf contestation, retrait ou ancienneté', async () => {
+      process.env.SHARED_MEMBER_REPORTS = 'true';
+      const { id } = await reports.create(
+        1,
+        2,
+        { reason: OTHER, description: 'Secret' },
+        'awa',
+      );
+      await new Promise((done) => setTimeout(done, 200));
+      expect(mail.sendMemberReportEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ to: 'sam@test.fr', reason: 'autre motif' }),
+      );
+      const warnings = () => reports.findWarning('clea');
+      expect(await warnings()).toEqual(NONE);
+      await rows(
+        `UPDATE member_report SET shareFrom = NOW() - INTERVAL 2 DAY WHERE id = ${id}`,
+      );
+      const shown = { reports: 1, excluded: false, sanctioned: false };
+      expect(await warnings()).toEqual(shown);
+      expect(await reports.findWarning('awa')).toEqual(NONE);
+
+      expect(await reports.findMine('clea')).toMatchObject([
+        { id, description: 'Secret', tontineTitle: 'Amicales' },
+      ]);
+      await expect(reports.contest(id, 'Faux', 'awa')).rejects.toThrow(
+        'introuvable',
+      );
+      await reports.contest(id, 'Faux', 'clea');
+      expect(await warnings()).toEqual(NONE);
+      await expect(reports.contest(id, 'Encore', 'clea')).rejects.toThrow(
+        'déjà contesté',
+      );
+      await expect(reports.maintain(1, id, 'clea')).rejects.toThrow(
+        'vous concerne',
+      );
+      await reports.maintain(1, id, 'awa');
+      expect(await warnings()).toEqual(shown);
+
+      await rows(
+        `UPDATE member_report SET createdAt = NOW() - INTERVAL 367 DAY WHERE id = ${id}`,
+      );
+      expect(await warnings()).toEqual(NONE);
+      await rows(`UPDATE member_report SET createdAt = NOW() WHERE id = ${id}`);
+      expect(await warnings()).toEqual(shown);
+      await reports.withdraw(1, id, 'awa');
+      expect(await warnings()).toEqual(NONE);
+      expect(await reports.findMine('clea')).toEqual([]);
+    });
+
+    it('compte une suspension ou une exclusion, pas une amende', async () => {
+      process.env.SHARED_MEMBER_REPORTS = 'true';
+      const warning = () => reports.findWarning('clea');
+      const sanction = async (type: string) => {
+        const { id } = await service.createSanction(1, {
+          type,
+          description: 'Retard',
+          memberId: 2,
+        });
+        await reports.syncSanction(1, id, 'awa');
+        await rows(
+          'UPDATE member_report SET shareFrom = NOW() - INTERVAL 1 DAY WHERE memberId = 2',
+        );
+        return id;
+      };
+      await sanction('FINANCIAL');
+      expect(await warning()).toEqual(NONE);
+      const id = await sanction('SUSPENSION');
+      await reports.syncSanction(1, id, 'awa');
+      expect(await warning()).toEqual({ ...NONE, sanctioned: true });
+      expect(await reports.findMine('clea')).toHaveLength(1);
+
+      await service.updateSanction(1, id, { type: 'EXCLUSION' } as never);
+      await reports.syncSanction(1, id, 'awa');
+      expect(await warning()).toEqual({
+        reports: 0,
+        excluded: true,
+        sanctioned: true,
+      });
+      await service.removeSanction(1, id);
+      await reports.syncSanction(1, id, 'awa');
+      expect(await warning()).toEqual(NONE);
+    });
+
+    it('met de côté une table du même nom mais différente', async () => {
+      const runner = db.createQueryRunner();
+      const migration = new MemberReport1798830000000();
+      await migration.up(runner);
+      expect(await rows('SELECT id FROM member_report')).toHaveLength(4);
+      await rows('RENAME TABLE member_report TO garde');
+      await rows('CREATE TABLE member_report (id int)');
+      await rows('INSERT INTO member_report VALUES (42)');
+      // Les noms de contraintes sont uniques dans la base.
+      await rows('CREATE TABLE copie AS SELECT * FROM garde');
+      await rows('DROP TABLE garde');
+      await migration.up(runner);
+      await runner.release();
+      expect(await rows('SELECT id FROM member_report_ancien')).toEqual([
+        { id: 42 },
+      ]);
+      await rows('INSERT INTO member_report SELECT * FROM copie');
+      expect((await reports.findAll(1)).items).toHaveLength(1);
+    });
+  });
+
   it('désactiver une tontine la masque sans rien effacer', async () => {
     await rows(
       "INSERT INTO member_role (userUsername, tontineId, role) VALUES ('awa', 1, 'PRESIDENT')",
@@ -434,6 +653,7 @@ describe('Fonds sur MySQL', () => {
 
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();

@@ -1751,7 +1751,11 @@ export class TontineService {
     return { roles: saved.map((memberRole) => memberRole.role) };
   }
 
-  async removeMember(tontineId: number, memberId: number) {
+  async removeMember(
+    tontineId: number,
+    memberId: number,
+    manager: Repositories = this.dataSource,
+  ) {
     await this.assertTontineWritable(tontineId);
     const tontine = await this.findOne(tontineId);
     if (!tontine) {
@@ -1769,10 +1773,10 @@ export class TontineService {
       tontineId,
     );
     if (memberRoles.length > 0) {
-      await this.dataSource.getRepository(MemberRole).remove(memberRoles);
+      await manager.getRepository(MemberRole).remove(memberRoles);
     }
     tontine.members = tontine.members.filter((m) => m.id !== memberId);
-    return this.dataSource.getRepository(Tontine).save(tontine);
+    return manager.getRepository(Tontine).save(tontine);
   }
 
   async createPartOrder(tontineId: number, data: PartOrderDto) {
