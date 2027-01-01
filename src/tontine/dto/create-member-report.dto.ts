@@ -1,0 +1,29 @@
+import {
+  IsEnum,
+  IsInt,
+  IsNotEmpty,
+  IsString,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
+import { ReportReason } from '../enum/report-reason';
+
+/** Motif du signalement. Un motif « autre » doit être expliqué. */
+export class MemberReportReasonDto {
+  @IsEnum(ReportReason, { message: 'Motif de signalement invalide' })
+  reason: ReportReason;
+
+  @ValidateIf(
+    (dto: MemberReportReasonDto) =>
+      dto.reason === ReportReason.OTHER || dto.description != null,
+  )
+  @IsString()
+  @IsNotEmpty({ message: 'Expliquez le motif du signalement' })
+  @MaxLength(500)
+  description?: string;
+}
+
+export class CreateMemberReportDto extends MemberReportReasonDto {
+  @IsInt()
+  memberId: number;
+}

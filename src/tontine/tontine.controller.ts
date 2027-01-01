@@ -25,6 +25,10 @@ import { CreateDepositDto } from './dto/create-deposit.dto';
 import { GetDepositsQueryDto } from './dto/get-deposits-query.dto';
 import { CreatePotDistributionDto } from './dto/create-pot-distribution.dto';
 import { CreateMeetingRapportDto } from './dto/create-meeting-rapport.dto';
+import {
+  CreateMemberReportDto,
+  MemberReportReasonDto,
+} from './dto/create-member-report.dto';
 import { CreateSanctionDto } from './dto/create-sanction.dto';
 import {
   CreateConfigTontineDto,
@@ -34,6 +38,7 @@ import {
 import { UpdateTontineDto } from './dto/update-tontine.dto';
 import { Tontine } from './entities/tontine.entity';
 import { StatusDeposit } from './enum/status-deposit';
+import { MemberReportService } from './member-report.service';
 import { TontineService } from './tontine.service';
 import { isMemberOfTontine } from './utilities/service.helper';
 import { CreateMemberDto } from 'src/member/dto/create-member.dto';
@@ -54,7 +59,8 @@ export class TontineController {
   private relativePathUploadFiles = 'upload/rapports/';
   constructor(
     private readonly tontineService: TontineService,
-    private readonly userService: AuthentificationService
+    private readonly userService: AuthentificationService,
+    private readonly memberReportService: MemberReportService,
   ) { }
 
   @Post()
@@ -184,6 +190,59 @@ export class TontineController {
   @Roles(Role.PRESIDENT)
   removeMember(@Param('id') id: string, @Param('memberId') memberId: string) {
     return this.tontineService.removeMember(+id, +memberId);
+  }
+
+  /** Exclut le membre et garde le motif, visible du bureau seulement. */
+  @Post(':id/member/:memberId/exclude')
+  @Roles(Role.PRESIDENT)
+  excludeMember(
+    @Param('id') id: string,
+    @Param('memberId') memberId: string,
+    @Body() dto: MemberReportReasonDto,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.exclude(
+      +id,
+      +memberId,
+      dto,
+      req.user.username,
+    );
+  }
+
+  @Get(':id/member-report')
+  @Roles(Role.OFFICE_MANAGER)
+  getMemberReports(@Param('id') id: string) {
+    return this.memberReportService.findAll(+id);
+  }
+
+  @Post(':id/member-report')
+  @Roles(Role.OFFICE_MANAGER)
+  createMemberReport(
+    @Param('id') id: string,
+    @Body() dto: CreateMemberReportDto,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.create(
+      +id,
+      dto.memberId,
+      dto,
+      req.user.username,
+    );
+  }
+
+  /** Retire le signalement : la ligne reste en base. */
+  @Delete(':id/member-report/:reportId')
+  @Roles(Role.OFFICE_MANAGER)
+  withdrawMemberReport(
+    @Param('id') id: string,
+    @Param('reportId') reportId: string,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.withdraw(
+      +id,
+      +reportId,
+      req.user.username,
+    );
   }
 
   @Patch(':id/member/:memberId/roles')

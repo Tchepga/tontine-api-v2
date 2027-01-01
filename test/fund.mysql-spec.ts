@@ -3,9 +3,12 @@ import { User } from 'src/authentification/entities/user.entity';
 import dataSourceFile from 'src/database/data-source';
 import { TontineFund1798408800000 } from 'src/database/migrations/1798408800000-TontineFund';
 import { RepairPotDistribution1798826400000 } from 'src/database/migrations/1798826400000-RepairPotDistribution';
+import { MemberReport1798830000000 } from 'src/database/migrations/1798830000000-MemberReport';
 import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
 import { CreateDepositDto } from 'src/tontine/dto/create-deposit.dto';
+import { MemberReportService } from 'src/tontine/member-report.service';
+import { ReportReason } from 'src/tontine/enum/report-reason';
 import { StatusDeposit } from 'src/tontine/enum/status-deposit';
 import { Tontine } from 'src/tontine/entities/tontine.entity';
 import { TontineService } from 'src/tontine/tontine.service';
@@ -51,6 +54,7 @@ describe('Fonds sur MySQL', () => {
 
     // Base d'avant le fonds, la remise du pot et la désactivation.
     await db.runMigrations();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
@@ -349,6 +353,118 @@ describe('Fonds sur MySQL', () => {
     });
   });
 
+  describe('signalement des membres', () => {
+    const { UNPAID, OTHER } = ReportReason;
+    let reports: MemberReportService;
+    const ids: Record<string, number> = { awa: 1, clea: 2, sam: 3 };
+
+    beforeAll(async () => {
+      await rows(
+        "INSERT INTO user (username, password, roles) VALUES ('sam', 'x', 'TONTINARD')",
+      );
+      await rows(
+        "INSERT INTO member (id, firstname, lastname, phone, country, userUsername) VALUES (3,'Sam','S','0','FR','sam')",
+      );
+      await rows(
+        'INSERT INTO tontine_members_member (tontineId, memberId) VALUES (1,3)',
+      );
+      await rows(
+        "INSERT INTO member_role (userUsername, tontineId, role) VALUES ('sam', 1, 'TONTINARD')",
+      );
+      reports = new MemberReportService(
+        db,
+        {
+          findByUsername: async (name: string) => ({
+            id: ids[name],
+            firstname: name,
+          }),
+        } as unknown as MemberService,
+        service,
+      );
+    });
+
+    it('signale, puis retire sans effacer', async () => {
+      const saved = await reports.create(1, 3, { reason: UNPAID }, 'awa');
+      expect(await reports.findAll(1)).toEqual([
+        {
+          id: saved.id,
+          reason: UNPAID,
+          description: null,
+          excluded: false,
+          createdAt: expect.any(Date),
+          member: { id: 3, firstname: 'Sam', lastname: 'S' },
+          author: { id: 1, firstname: 'Awa', lastname: 'A' },
+        },
+      ]);
+      await expect(reports.withdraw(1, saved.id, 'sam')).rejects.toThrow(
+        'vous concerne',
+      );
+      await expect(reports.withdraw(2, saved.id, 'awa')).rejects.toThrow();
+      await reports.withdraw(1, saved.id, 'clea');
+      expect(await reports.findAll(1)).toEqual([]);
+      await expect(reports.withdraw(1, saved.id, 'awa')).rejects.toThrow(
+        'introuvable',
+      );
+      expect(
+        await rows('SELECT withdrawnAt, withdrawnById FROM member_report'),
+      ).toEqual([{ withdrawnAt: expect.any(Date), withdrawnById: 2 }]);
+    });
+
+    it('refuse un non-membre et soi-même', async () => {
+      await expect(
+        reports.create(1, 99, { reason: UNPAID }, 'awa'),
+      ).rejects.toThrow("n'appartient pas");
+      await expect(
+        reports.exclude(1, 1, { reason: UNPAID }, 'awa'),
+      ).rejects.toThrow('vous-même');
+      expect(await reports.findAll(1)).toEqual([]);
+    });
+
+    it('exclut et signale ensemble, ou pas du tout', async () => {
+      const members = () =>
+        rows(
+          'SELECT memberId FROM tontine_members_member WHERE tontineId = 1 ORDER BY memberId',
+        );
+      const dto = { reason: OTHER, description: 'Parti sans payer' };
+      const spy = jest
+        .spyOn(service, 'removeMember')
+        .mockRejectedValueOnce(new Error('panne'));
+      await expect(reports.exclude(1, 3, dto, 'awa')).rejects.toThrow('panne');
+      spy.mockRestore();
+      expect(await reports.findAll(1)).toEqual([]);
+      expect(await members()).toHaveLength(3);
+
+      const before = [await cash(), await oldColumns()];
+      await reports.exclude(1, 3, dto, 'awa');
+      expect(await members()).toEqual([{ memberId: 1 }, { memberId: 2 }]);
+      expect(await service.getMemberRoles('sam', 1)).toEqual([]);
+      expect(await reports.findAll(1)).toMatchObject([
+        { ...dto, excluded: true, member: { id: 3, firstname: 'Sam' } },
+      ]);
+      expect([await cash(), await oldColumns()]).toEqual(before);
+    });
+
+    it('met de côté une table du même nom mais différente', async () => {
+      const runner = db.createQueryRunner();
+      const migration = new MemberReport1798830000000();
+      await migration.up(runner);
+      expect(await rows('SELECT id FROM member_report')).toHaveLength(2);
+      await rows('RENAME TABLE member_report TO garde');
+      await rows('CREATE TABLE member_report (id int)');
+      await rows('INSERT INTO member_report VALUES (42)');
+      // Les noms de contraintes sont uniques dans la base.
+      await rows('CREATE TABLE copie AS SELECT * FROM garde');
+      await rows('DROP TABLE garde');
+      await migration.up(runner);
+      await runner.release();
+      expect(await rows('SELECT id FROM member_report_ancien')).toEqual([
+        { id: 42 },
+      ]);
+      await rows('INSERT INTO member_report SELECT * FROM copie');
+      expect(await reports.findAll(1)).toHaveLength(1);
+    });
+  });
+
   it('désactiver une tontine la masque sans rien effacer', async () => {
     await rows(
       "INSERT INTO member_role (userUsername, tontineId, role) VALUES ('awa', 1, 'PRESIDENT')",
@@ -386,6 +502,7 @@ describe('Fonds sur MySQL', () => {
 
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();

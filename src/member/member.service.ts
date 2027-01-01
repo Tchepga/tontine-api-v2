@@ -12,6 +12,7 @@ import { randomBytes } from 'crypto';
 import { User } from 'src/authentification/entities/user.entity';
 import { Notification } from 'src/notification/entities/notification.entity';
 import { MemberRole } from 'src/tontine/entities/member-role.entity';
+import { MemberReport } from 'src/tontine/entities/member-report.entity';
 import { Tontine } from 'src/tontine/entities/tontine.entity';
 import { DataSource, EntityManager, IsNull, Not } from 'typeorm';
 import {
@@ -219,6 +220,12 @@ export class MemberService {
         member.isActive = false;
         await manager.save(member);
         await manager.delete(Notification, { target: { id: member.id } });
+        // Le texte libre peut nommer la personne ; motif et date restent.
+        await manager.update(
+          MemberReport,
+          { member: { id: member.id } },
+          { description: null },
+        );
         await this.anonymizeClosureSnapshots(manager, member.id);
       }
 

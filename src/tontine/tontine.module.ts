@@ -18,6 +18,8 @@ import { Notification } from 'src/notification/entities/notification.entity';
 import { NotificationService } from 'src/notification/notification.service';
 import { PartOrder } from './entities/part-order.entity';
 import { PotDistribution } from './entities/pot-distribution.entity';
+import { MemberReport } from './entities/member-report.entity';
+import { MemberReportService } from './member-report.service';
 
 @Module({
   imports: [
@@ -34,12 +36,18 @@ import { PotDistribution } from './entities/pot-distribution.entity';
       Notification,
       PartOrder,
       PotDistribution,
+      MemberReport,
     ]),
     MemberModule,
     MailModule,
   ],
   controllers: [TontineController],
-  providers: [TontineService, AuthentificationService, NotificationService],
+  providers: [
+    TontineService,
+    MemberReportService,
+    AuthentificationService,
+    NotificationService,
+  ],
   exports: [TontineService],
 })
 export class TontineModule { }
