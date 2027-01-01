@@ -90,7 +90,8 @@ export class SavingsChallengeService {
         where: { tontine: { id: tontineId }, stoppedAt: IsNull() },
       });
       const now = Date.now();
-      if (open.some((c) => stepStart(c, c.stepCount + 1).getTime() > now)) {
+      const latest = now + MAX_TIMEZONE_AHEAD;
+      if (open.some((c) => stepStart(c, c.stepCount + 1).getTime() > latest)) {
         throw new ConflictException("Un défi d'épargne est déjà en cours.");
       }
       await repository.save({
