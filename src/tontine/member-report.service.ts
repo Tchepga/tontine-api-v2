@@ -5,18 +5,34 @@ import {
 } from '@nestjs/common';
 import { Member } from 'src/member/entities/member.entity';
 import { MemberService } from 'src/member/member.service';
-import { DataSource, EntityManager, IsNull } from 'typeorm';
+import { MailService } from 'src/mail/mail.service';
+import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
 import { MemberReportReasonDto } from './dto/create-member-report.dto';
 import { MemberReport } from './entities/member-report.entity';
+import { REPORT_REASON_LABELS } from './enum/report-reason';
 import { TontineService } from './tontine.service';
 
-/** Signalements de membres. RolesGuard les réserve au bureau de la tontine. */
+const DAY = 24 * 60 * 60 * 1000;
+/** Temps laissé au membre pour contester avant le partage. */
+export const CONTEST_DAYS = 7;
+/** Au-delà, un signalement n'avertit plus les autres tontines. */
+export const SHARE_DAYS = 365;
+
+/**
+ * Avertir d'autres tontines crée une liste partagée de personnes : la CNIL
+ * demande une analyse d'impact avant. Coupé tant que ce n'est pas activé.
+ */
+export const isSharingEnabled = () =>
+  process.env.SHARED_MEMBER_REPORTS === 'true';
+
+/** Signalements de membres. RolesGuard réserve la liste au bureau. */
 @Injectable()
 export class MemberReportService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly memberService: MemberService,
     private readonly tontineService: TontineService,
+    private readonly mailService: MailService,
   ) {}
 
   /** Signalements en cours, du plus récent au plus ancien. */
@@ -26,16 +42,98 @@ export class MemberReportService {
       relations: ['member', 'author'],
       order: { id: 'DESC' },
     });
-    return reports.map((report) => this.toResponse(report));
+    return {
+      shared: isSharingEnabled(),
+      items: reports.map((report) => this.toResponse(report)),
+    };
   }
 
-  create(
+  /**
+   * Avertissement avant d'ajouter ce compte : motif, date et exclusion, sans
+   * texte libre, ni auteur, ni tontine d'origine. Le compte est désigné par son
+   * identifiant exact : ni le nom ni le téléphone ne prouvent une identité.
+   */
+  async findWarnings(username: string) {
+    if (!isSharingEnabled()) return [];
+    const now = Date.now();
+    const reports = await this.dataSource.getRepository(MemberReport).find({
+      where: {
+        member: { user: { username } },
+        withdrawnAt: IsNull(),
+        createdAt: MoreThan(new Date(now - SHARE_DAYS * DAY)),
+      },
+      order: { id: 'DESC' },
+    });
+    return reports
+      .filter(
+        ({ shareFrom, contestedAt, maintainedAt }) =>
+          shareFrom &&
+          shareFrom.getTime() <= now &&
+          (!contestedAt || maintainedAt),
+      )
+      .map(({ reason, excluded, createdAt }) => ({
+        reason,
+        excluded,
+        createdAt,
+      }));
+  }
+
+  /** Signalements partageables qui visent la personne connectée. */
+  async findMine(username: string) {
+    if (!isSharingEnabled()) return [];
+    const reports = await this.dataSource.getRepository(MemberReport).find({
+      where: { member: { user: { username } }, withdrawnAt: IsNull() },
+      relations: ['tontine'],
+      order: { id: 'DESC' },
+    });
+    return reports
+      .filter(({ shareFrom }) => shareFrom)
+      .map((report) => ({
+        id: report.id,
+        reason: report.reason,
+        description: report.description,
+        excluded: report.excluded,
+        createdAt: report.createdAt,
+        shareFrom: report.shareFrom,
+        shareUntil: new Date(report.createdAt.getTime() + SHARE_DAYS * DAY),
+        contestedAt: report.contestedAt,
+        maintainedAt: report.maintainedAt,
+        tontineTitle: report.tontine.title,
+      }));
+  }
+
+  /** Une seule contestation : ensuite, le bureau retire ou maintient. */
+  async contest(
+    reportId: number,
+    message: string,
+    username: string,
+  ): Promise<{ success: true }> {
+    const repository = this.dataSource.getRepository(MemberReport);
+    const report = await repository.findOne({
+      where: {
+        id: reportId,
+        member: { user: { username } },
+        withdrawnAt: IsNull(),
+        contestedAt: IsNull(),
+      },
+    });
+    if (!report) {
+      throw new NotFoundException('Signalement introuvable ou déjà contesté.');
+    }
+    await repository.update(reportId, {
+      contestedAt: new Date(),
+      contestation: message,
+    });
+    return { success: true };
+  }
+
+  async create(
     tontineId: number,
     memberId: number,
     dto: MemberReportReasonDto,
     username: string,
   ) {
-    return this.save(
+    const report = await this.save(
       this.dataSource.manager,
       tontineId,
       memberId,
@@ -43,16 +141,18 @@ export class MemberReportService {
       username,
       false,
     );
+    this.inform(memberId, tontineId, dto);
+    return report;
   }
 
   /** Signale et exclut ensemble : si l'un échoue, rien n'est enregistré. */
-  exclude(
+  async exclude(
     tontineId: number,
     memberId: number,
     dto: MemberReportReasonDto,
     username: string,
   ) {
-    return this.dataSource.transaction(async (manager) => {
+    const report = await this.dataSource.transaction(async (manager) => {
       const report = await this.save(
         manager,
         tontineId,
@@ -64,6 +164,8 @@ export class MemberReportService {
       await this.tontineService.removeMember(tontineId, memberId, manager);
       return report;
     });
+    this.inform(memberId, tontineId, dto);
+    return report;
   }
 
   /** Le signalement quitte la liste, mais reste en base pour l'audit. */
@@ -72,7 +174,34 @@ export class MemberReportService {
     reportId: number,
     username: string,
   ): Promise<{ success: true }> {
-    await this.tontineService.assertTontineWritable(tontineId);
+    const author = await this.assertCanDecide(tontineId, reportId, username);
+    await this.dataSource.getRepository(MemberReport).update(reportId, {
+      withdrawnAt: new Date(),
+      withdrawnBy: { id: author.id },
+    });
+    return { success: true };
+  }
+
+  /** Après une contestation, le bureau confirme : le partage reprend. */
+  async maintain(
+    tontineId: number,
+    reportId: number,
+    username: string,
+  ): Promise<{ success: true }> {
+    const author = await this.assertCanDecide(tontineId, reportId, username);
+    await this.dataSource.getRepository(MemberReport).update(reportId, {
+      maintainedAt: new Date(),
+      maintainedBy: { id: author.id },
+    });
+    return { success: true };
+  }
+
+  /** Possible aussi sur une tontine clôturée : le membre peut y contester. */
+  private async assertCanDecide(
+    tontineId: number,
+    reportId: number,
+    username: string,
+  ): Promise<Member> {
     const repository = this.dataSource.getRepository(MemberReport);
     const report = await repository.findOne({
       where: {
@@ -88,14 +217,10 @@ export class MemberReportService {
     const author = await this.findAuthor(username);
     if (author.id === report.member.id) {
       throw new ForbiddenException(
-        'Vous ne pouvez pas retirer un signalement qui vous concerne.',
+        'Vous ne pouvez pas décider d’un signalement qui vous concerne.',
       );
     }
-    await repository.update(reportId, {
-      withdrawnAt: new Date(),
-      withdrawnBy: { id: author.id },
-    });
-    return { success: true };
+    return author;
   }
 
   private async save(
@@ -119,17 +244,45 @@ export class MemberReportService {
         'Vous ne pouvez pas vous signaler vous-même.',
       );
     }
+    const now = Date.now();
     const saved = await manager.getRepository(MemberReport).save({
       reason,
       description: description ?? null,
       excluded,
-      createdAt: new Date(),
+      createdAt: new Date(now),
       withdrawnAt: null,
+      shareFrom: isSharingEnabled() ? new Date(now + CONTEST_DAYS * DAY) : null,
       tontine: { id: tontineId },
       member: { id: memberId },
       author: { id: author.id },
     });
     return this.toResponse({ ...saved, member, author } as MemberReport);
+  }
+
+  /**
+   * Par e-mail si l'adresse est connue, sinon dans « Compte ». Pas par les
+   * notifications de la tontine : tous ses membres les lisent. Un échec
+   * n'annule pas le signalement.
+   */
+  private inform(
+    memberId: number,
+    tontineId: number,
+    { reason }: MemberReportReasonDto,
+  ): void {
+    if (!isSharingEnabled()) return;
+    const send = async () => {
+      const member = await this.memberService.findOne(memberId);
+      if (!member.email) return;
+      const tontine = await this.tontineService.findOne(tontineId);
+      await this.mailService.sendMemberReportEmail({
+        to: member.email,
+        firstname: member.firstname,
+        tontineTitle: tontine.title,
+        reason: REPORT_REASON_LABELS[reason],
+        contestDays: CONTEST_DAYS,
+      });
+    };
+    send().catch((error) => console.error(error));
   }
 
   private async findAuthor(username: string): Promise<Member> {
@@ -148,12 +301,16 @@ export class MemberReportService {
       lastname,
     });
     const { id, reason, description, excluded, createdAt } = report;
+    const { contestedAt, contestation, maintainedAt } = report;
     return {
       id,
       reason,
       description,
       excluded,
       createdAt,
+      contestedAt: contestedAt ?? null,
+      contestation: contestation ?? null,
+      maintainedAt: maintainedAt ?? null,
       member: person(report.member),
       author: person(report.author),
     };

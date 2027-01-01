@@ -5,3 +5,11 @@ export enum ReportReason {
   RULES = 'RULES',
   OTHER = 'OTHER',
 }
+
+export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
+  [ReportReason.UNPAID]: 'cotisation impayée',
+  [ReportReason.LATE]: 'retards répétés',
+  [ReportReason.ABSENCE]: 'absences répétées',
+  [ReportReason.RULES]: 'non-respect des règles',
+  [ReportReason.OTHER]: 'autre motif',
+};

@@ -12,6 +12,8 @@ describe('Signalement des membres', () => {
     expect(roles('getMemberReports')).toEqual([Role.OFFICE_MANAGER]);
     expect(roles('createMemberReport')).toEqual([Role.OFFICE_MANAGER]);
     expect(roles('withdrawMemberReport')).toEqual([Role.OFFICE_MANAGER]);
+    expect(roles('maintainMemberReport')).toEqual([Role.OFFICE_MANAGER]);
+    expect(roles('getMemberWarnings')).toEqual([Role.PRESIDENT]);
     expect(roles('excludeMember')).toEqual([Role.PRESIDENT]);
   });
 

@@ -27,3 +27,10 @@ export class CreateMemberReportDto extends MemberReportReasonDto {
   @IsInt()
   memberId: number;
 }
+
+export class ContestReportDto {
+  @IsString()
+  @IsNotEmpty({ message: 'Expliquez pourquoi vous contestez' })
+  @MaxLength(500)
+  message: string;
+}

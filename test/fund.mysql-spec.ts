@@ -4,6 +4,7 @@ import dataSourceFile from 'src/database/data-source';
 import { TontineFund1798408800000 } from 'src/database/migrations/1798408800000-TontineFund';
 import { RepairPotDistribution1798826400000 } from 'src/database/migrations/1798826400000-RepairPotDistribution';
 import { MemberReport1798830000000 } from 'src/database/migrations/1798830000000-MemberReport';
+import { MailService } from 'src/mail/mail.service';
 import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
 import { CreateDepositDto } from 'src/tontine/dto/create-deposit.dto';
@@ -356,6 +357,7 @@ describe('Fonds sur MySQL', () => {
   describe('signalement des membres', () => {
     const { UNPAID, OTHER } = ReportReason;
     let reports: MemberReportService;
+    const mail = { sendMemberReportEmail: jest.fn() };
     const ids: Record<string, number> = { awa: 1, clea: 2, sam: 3 };
 
     beforeAll(async () => {
@@ -378,20 +380,27 @@ describe('Fonds sur MySQL', () => {
             id: ids[name],
             firstname: name,
           }),
+          findOne: async () => ({ firstname: 'Sam', email: 'sam@test.fr' }),
         } as unknown as MemberService,
         service,
+        mail as unknown as MailService,
       );
     });
 
+    afterEach(() => delete process.env.SHARED_MEMBER_REPORTS);
+
     it('signale, puis retire sans effacer', async () => {
       const saved = await reports.create(1, 3, { reason: UNPAID }, 'awa');
-      expect(await reports.findAll(1)).toEqual([
+      expect((await reports.findAll(1)).items).toEqual([
         {
           id: saved.id,
           reason: UNPAID,
           description: null,
           excluded: false,
           createdAt: expect.any(Date),
+          contestedAt: null,
+          contestation: null,
+          maintainedAt: null,
           member: { id: 3, firstname: 'Sam', lastname: 'S' },
           author: { id: 1, firstname: 'Awa', lastname: 'A' },
         },
@@ -401,7 +410,7 @@ describe('Fonds sur MySQL', () => {
       );
       await expect(reports.withdraw(2, saved.id, 'awa')).rejects.toThrow();
       await reports.withdraw(1, saved.id, 'clea');
-      expect(await reports.findAll(1)).toEqual([]);
+      expect((await reports.findAll(1)).items).toEqual([]);
       await expect(reports.withdraw(1, saved.id, 'awa')).rejects.toThrow(
         'introuvable',
       );
@@ -417,7 +426,7 @@ describe('Fonds sur MySQL', () => {
       await expect(
         reports.exclude(1, 1, { reason: UNPAID }, 'awa'),
       ).rejects.toThrow('vous-même');
-      expect(await reports.findAll(1)).toEqual([]);
+      expect((await reports.findAll(1)).items).toEqual([]);
     });
 
     it('exclut et signale ensemble, ou pas du tout', async () => {
@@ -431,24 +440,86 @@ describe('Fonds sur MySQL', () => {
         .mockRejectedValueOnce(new Error('panne'));
       await expect(reports.exclude(1, 3, dto, 'awa')).rejects.toThrow('panne');
       spy.mockRestore();
-      expect(await reports.findAll(1)).toEqual([]);
+      expect((await reports.findAll(1)).items).toEqual([]);
       expect(await members()).toHaveLength(3);
 
       const before = [await cash(), await oldColumns()];
       await reports.exclude(1, 3, dto, 'awa');
       expect(await members()).toEqual([{ memberId: 1 }, { memberId: 2 }]);
       expect(await service.getMemberRoles('sam', 1)).toEqual([]);
-      expect(await reports.findAll(1)).toMatchObject([
+      expect((await reports.findAll(1)).items).toMatchObject([
         { ...dto, excluded: true, member: { id: 3, firstname: 'Sam' } },
       ]);
       expect([await cash(), await oldColumns()]).toEqual(before);
+    });
+
+    it('sans partage, aucun avertissement ni information', async () => {
+      expect(await reports.findWarnings('sam')).toEqual([]);
+      expect(await reports.findMine('sam')).toEqual([]);
+      expect(mail.sendMemberReportEmail).not.toHaveBeenCalled();
+      // Activer plus tard ne partage pas les signalements déjà faits.
+      process.env.SHARED_MEMBER_REPORTS = 'true';
+      await rows("UPDATE member_report SET createdAt = '2026-12-01'");
+      expect(await reports.findWarnings('sam')).toEqual([]);
+    });
+
+    it('avertit après le délai, sauf contestation, retrait ou ancienneté', async () => {
+      process.env.SHARED_MEMBER_REPORTS = 'true';
+      const { id } = await reports.create(
+        1,
+        2,
+        { reason: OTHER, description: 'Secret' },
+        'awa',
+      );
+      await new Promise((done) => setTimeout(done, 200));
+      expect(mail.sendMemberReportEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ to: 'sam@test.fr', reason: 'autre motif' }),
+      );
+      const warnings = () => reports.findWarnings('clea');
+      expect(await warnings()).toEqual([]);
+      await rows(
+        `UPDATE member_report SET shareFrom = NOW() - INTERVAL 2 DAY WHERE id = ${id}`,
+      );
+      // Ni texte libre, ni auteur, ni tontine.
+      const shown = [
+        { reason: OTHER, excluded: false, createdAt: expect.any(Date) },
+      ];
+      expect(await warnings()).toEqual(shown);
+      expect(await reports.findWarnings('awa')).toEqual([]);
+
+      expect(await reports.findMine('clea')).toMatchObject([
+        { id, description: 'Secret', tontineTitle: 'Amicales' },
+      ]);
+      await expect(reports.contest(id, 'Faux', 'awa')).rejects.toThrow(
+        'introuvable',
+      );
+      await reports.contest(id, 'Faux', 'clea');
+      expect(await warnings()).toEqual([]);
+      await expect(reports.contest(id, 'Encore', 'clea')).rejects.toThrow(
+        'déjà contesté',
+      );
+      await expect(reports.maintain(1, id, 'clea')).rejects.toThrow(
+        'vous concerne',
+      );
+      await reports.maintain(1, id, 'awa');
+      expect(await warnings()).toEqual(shown);
+
+      await rows(
+        `UPDATE member_report SET createdAt = NOW() - INTERVAL 367 DAY WHERE id = ${id}`,
+      );
+      expect(await warnings()).toEqual([]);
+      await rows(`UPDATE member_report SET createdAt = NOW() WHERE id = ${id}`);
+      expect(await warnings()).toEqual(shown);
+      await reports.withdraw(1, id, 'awa');
+      expect(await warnings()).toEqual([]);
+      expect(await reports.findMine('clea')).toEqual([]);
     });
 
     it('met de côté une table du même nom mais différente', async () => {
       const runner = db.createQueryRunner();
       const migration = new MemberReport1798830000000();
       await migration.up(runner);
-      expect(await rows('SELECT id FROM member_report')).toHaveLength(2);
+      expect(await rows('SELECT id FROM member_report')).toHaveLength(3);
       await rows('RENAME TABLE member_report TO garde');
       await rows('CREATE TABLE member_report (id int)');
       await rows('INSERT INTO member_report VALUES (42)');
@@ -461,7 +532,7 @@ describe('Fonds sur MySQL', () => {
         { id: 42 },
       ]);
       await rows('INSERT INTO member_report SELECT * FROM copie');
-      expect(await reports.findAll(1)).toHaveLength(1);
+      expect((await reports.findAll(1)).items).toHaveLength(1);
     });
   });
 

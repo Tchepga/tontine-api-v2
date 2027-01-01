@@ -12,6 +12,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import * as fs from 'fs';
 import { basename } from 'path';
 import { AuthentificationService } from 'src/authentification/authentification.service';
@@ -226,6 +227,29 @@ export class TontineController {
       +id,
       dto.memberId,
       dto,
+      req.user.username,
+    );
+  }
+
+  /** Avant un ajout : ce compte est-il signalé ailleurs ? Nombre d'essais limité. */
+  @Get(':id/member-warning/:username')
+  @Roles(Role.PRESIDENT)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  getMemberWarnings(@Param('username') username: string) {
+    return this.memberReportService.findWarnings(username);
+  }
+
+  @Patch(':id/member-report/:reportId/maintain')
+  @Roles(Role.OFFICE_MANAGER)
+  maintainMemberReport(
+    @Param('id') id: string,
+    @Param('reportId') reportId: string,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.maintain(
+      +id,
+      +reportId,
       req.user.username,
     );
   }

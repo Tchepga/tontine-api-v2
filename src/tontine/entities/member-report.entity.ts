@@ -4,8 +4,9 @@ import { ReportReason } from '../enum/report-reason';
 import { Tontine } from './tontine.entity';
 
 /**
- * Signalement d'un membre, visible du bureau de la tontine seulement. Il n'est
- * jamais effacé : on le retire, avec la date et l'auteur du retrait.
+ * Signalement d'un membre, lu par le bureau de la tontine. Il n'est jamais
+ * effacé : on le retire, avec la date et l'auteur du retrait. Si le partage est
+ * activé, son motif avertit aussi les autres tontines (voir le service).
  */
 @Entity()
 export class MemberReport {
@@ -28,6 +29,23 @@ export class MemberReport {
   @Column({ type: 'datetime', nullable: true })
   withdrawnAt: Date | null;
 
+  /**
+   * Date à partir de laquelle le motif avertit les autres tontines. Vide si le
+   * membre n'a pas été informé de ce partage : il n'est alors jamais partagé.
+   */
+  @Column({ type: 'datetime', nullable: true })
+  shareFrom: Date | null;
+
+  /** Une contestation suspend le partage jusqu'à la décision du bureau. */
+  @Column({ type: 'datetime', nullable: true })
+  contestedAt: Date | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  contestation: string | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  maintainedAt: Date | null;
+
   @ManyToOne(() => Tontine, { nullable: false })
   tontine: Tontine;
 
@@ -39,4 +57,7 @@ export class MemberReport {
 
   @ManyToOne(() => Member, { nullable: true })
   withdrawnBy: Member | null;
+
+  @ManyToOne(() => Member, { nullable: true })
+  maintainedBy: Member | null;
 }

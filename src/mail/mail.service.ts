@@ -153,4 +153,37 @@ export class MailService {
       return false;
     }
   }
+
+  /** Texte seul : les noms saisis par les membres n'y deviennent pas du HTML. */
+  async sendMemberReportEmail(params: {
+    to: string;
+    firstname: string;
+    tontineTitle: string;
+    reason: string;
+    contestDays: number;
+  }): Promise<boolean> {
+    if (!this.isConfigured() || !this.resend) {
+      this.logger.warn('Resend non configuré : e-mail de signalement non envoyé');
+      return false;
+    }
+    const text = [
+      `Bonjour ${params.firstname},`,
+      '',
+      `Le bureau de la tontine « ${params.tontineTitle} » a enregistré un signalement vous concernant. Motif : ${params.reason}.`,
+      '',
+      `Dans ${params.contestDays} jours, ce motif sera montré au président d'une autre tontine s'il veut vous y ajouter. Il ne verra pas le nom de la tontine, ni d'autre détail.`,
+      '',
+      "Si vous n'êtes pas d'accord, contestez dans l'application Thoua : Compte, puis « Signalements vous concernant ». Le motif ne sera plus montré tant que le bureau n'aura pas répondu.",
+    ].join('\n');
+    const { error } = await this.resend.emails.send({
+      from: environment.mailConfig.fromEmail,
+      to: params.to,
+      subject: 'Thoua : un signalement vous concerne',
+      text,
+    });
+    if (error) {
+      this.logger.error(`Échec de l'e-mail de signalement : ${error.message}`);
+    }
+    return !error;
+  }
 }
