@@ -83,6 +83,13 @@ export class Tontine extends BasicEntity {
   @Column({ type: 'json', nullable: true })
   closureSnapshot: ClosureSnapshot;
 
+  @Column({ type: 'datetime', nullable: true })
+  deactivatedAt: Date;
+
+  @ManyToOne(() => Member, { nullable: true })
+  @JoinColumn({ name: 'deactivatedById' })
+  deactivatedBy: Member;
+
   @OneToMany(() => Notification, (notification) => notification.tontine)
   notifications: Notification[];
 }

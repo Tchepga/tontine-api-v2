@@ -181,6 +181,7 @@ export class TontineService {
 
   findTontineByMember(member: Member): Promise<Tontine[]> {
     const tontines = this.dataSource.getRepository(Tontine).find({
+      where: { isActive: true },
       relations: [
         'members',
         'members.user',
@@ -204,6 +205,7 @@ export class TontineService {
     excludeTontineId?: number,
   ): Promise<void> {
     const tontines = await this.dataSource.getRepository(Tontine).find({
+      where: { isActive: true },
       relations: ['members'],
     });
 
@@ -584,10 +586,11 @@ export class TontineService {
     });
   }
 
+  /** Une tontine désactivée est introuvable, en lecture comme en écriture. */
   findOne(id: number): Promise<Tontine> {
     return this.getTontineQueryBuilder()
       .innerJoinAndSelect('members.user', 'user')
-      .where('tontine.id = :id', { id })
+      .where('tontine.id = :id AND tontine.isActive = true', { id })
       .getOne();
   }
 
@@ -657,8 +660,27 @@ export class TontineService {
     });
   }
 
-  remove(id: number) {
-    return this.dataSource.getRepository(Tontine).delete(id);
+  /**
+   * Retire la tontine de l'application sans rien effacer : versements, rôles et
+   * rapports restent en base pour l'audit, avec l'auteur et la date.
+   */
+  async deactivate(id: number, username: string): Promise<{ success: true }> {
+    const member = await this.memberService.findByUsername(username);
+    if (!member) {
+      throw new NotFoundException('Member not found');
+    }
+    const { affected } = await this.dataSource.getRepository(Tontine).update(
+      { id, isActive: true },
+      {
+        isActive: false,
+        deactivatedAt: new Date(),
+        deactivatedBy: { id: member.id },
+      },
+    );
+    if (!affected) {
+      throw new NotFoundException('Tontine not found');
+    }
+    return { success: true };
   }
 
   async getRapports(id: number, username: string) {
@@ -1564,6 +1586,7 @@ export class TontineService {
     return isTokenAccountActive(this.dataSource, payload);
   }
 
+  /** Aucun rôle sur une tontine désactivée : RolesGuard refuse donc l'accès. */
   async getMemberRoles(
     username: string,
     tontineId: number,
@@ -1571,7 +1594,7 @@ export class TontineService {
     return this.dataSource.getRepository(MemberRole).find({
       where: {
         user: { username },
-        tontine: { id: tontineId },
+        tontine: { id: tontineId, isActive: true },
       },
       relations: ['user', 'tontine'],
     });

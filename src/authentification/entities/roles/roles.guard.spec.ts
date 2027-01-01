@@ -11,6 +11,7 @@ import { IS_PUBLIC_KEY } from '../public.decorator';
 import { SKIP_TONTINE_CONTEXT_KEY } from './skip-tontine-context.decorator';
 import { TONTINE_ID_PARAM_KEY } from './tontine-id-param.decorator';
 import { RolesGuard } from './roles.guard';
+import { TontineController } from 'src/tontine/tontine.controller';
 import { TontineService } from 'src/tontine/tontine.service';
 
 describe('RolesGuard', () => {
@@ -114,6 +115,42 @@ describe('RolesGuard', () => {
       ForbiddenException,
     );
     expect(tontineService.getMemberRoles).toHaveBeenCalledWith('eve', 2);
+  });
+
+  it.each([
+    [Role.PRESIDENT, true],
+    [Role.SECRETARY, false],
+    [Role.VICE_PRESIDENT, false],
+    [Role.ACCOUNT_MANAGER, false],
+    [Role.OFFICE_MANAGER, false],
+    [Role.TONTINARD, false],
+  ])('désactiver une tontine : %s → %s', async (role, allowed) => {
+    jest.spyOn(reflector, 'getAllAndOverride').mockImplementation((key) => {
+      if (key === ROLES_KEY) {
+        return Reflect.getMetadata(
+          ROLES_KEY,
+          TontineController.prototype.deactivate,
+        );
+      }
+      if (key === TONTINE_ID_PARAM_KEY) return 'id';
+      return undefined;
+    });
+    jest.spyOn(jwtService, 'verifyAsync').mockResolvedValue({ username: 'a' });
+    (tontineService.getMemberRoles as jest.Mock).mockResolvedValue([{ role }]);
+
+    const result = guard.canActivate(
+      createContext({
+        headers: { authorization: 'Bearer valid-token' },
+        params: { id: '1' },
+      }),
+    );
+    if (allowed) {
+      await expect(result).resolves.toBe(true);
+    } else {
+      await expect(result).rejects.toThrow(
+        'Seul le président',
+      );
+    }
   });
 
   it('refuse un jeton de réinitialisation comme jeton de session', async () => {
