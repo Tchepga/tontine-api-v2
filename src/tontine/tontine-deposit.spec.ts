@@ -41,6 +41,7 @@ describe('Versements', () => {
     const controller = new TontineController(
       service as unknown as TontineService,
       {} as AuthentificationService,
+      {} as never,
     );
     const statusFor = (tontineRoles: Role[], globalRole = Role.TONTINARD) => {
       service.createDeposit.mockClear();

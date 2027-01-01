@@ -9,6 +9,7 @@ import { CashFlow } from '../tontine/entities/cashflow.entity';
 import { ConfigTontine } from '../tontine/entities/config-tontine.entity';
 import { Deposit } from '../tontine/entities/deposit.entity';
 import { MemberRole } from '../tontine/entities/member-role.entity';
+import { MemberReport } from '../tontine/entities/member-report.entity';
 import { PartOrder } from '../tontine/entities/part-order.entity';
 import { PotDistribution } from '../tontine/entities/pot-distribution.entity';
 import { RapportMeeting } from '../tontine/entities/rapport-meeting.entity';
@@ -28,6 +29,7 @@ const entities = [
   Sanction,
   RapportMeeting,
   MemberRole,
+  MemberReport,
   Loan,
   Event,
   Notification,

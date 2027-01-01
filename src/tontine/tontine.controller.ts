@@ -12,6 +12,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import * as fs from 'fs';
 import { basename } from 'path';
 import { AuthentificationService } from 'src/authentification/authentification.service';
@@ -25,6 +26,10 @@ import { CreateDepositDto } from './dto/create-deposit.dto';
 import { GetDepositsQueryDto } from './dto/get-deposits-query.dto';
 import { CreatePotDistributionDto } from './dto/create-pot-distribution.dto';
 import { CreateMeetingRapportDto } from './dto/create-meeting-rapport.dto';
+import {
+  CreateMemberReportDto,
+  MemberReportReasonDto,
+} from './dto/create-member-report.dto';
 import { CreateSanctionDto } from './dto/create-sanction.dto';
 import {
   CreateConfigTontineDto,
@@ -34,6 +39,7 @@ import {
 import { UpdateTontineDto } from './dto/update-tontine.dto';
 import { Tontine } from './entities/tontine.entity';
 import { StatusDeposit } from './enum/status-deposit';
+import { MemberReportService } from './member-report.service';
 import { TontineService } from './tontine.service';
 import { isMemberOfTontine } from './utilities/service.helper';
 import { CreateMemberDto } from 'src/member/dto/create-member.dto';
@@ -54,7 +60,8 @@ export class TontineController {
   private relativePathUploadFiles = 'upload/rapports/';
   constructor(
     private readonly tontineService: TontineService,
-    private readonly userService: AuthentificationService
+    private readonly userService: AuthentificationService,
+    private readonly memberReportService: MemberReportService,
   ) { }
 
   @Post()
@@ -186,6 +193,82 @@ export class TontineController {
     return this.tontineService.removeMember(+id, +memberId);
   }
 
+  /** Exclut le membre et garde le motif, visible du bureau seulement. */
+  @Post(':id/member/:memberId/exclude')
+  @Roles(Role.PRESIDENT)
+  excludeMember(
+    @Param('id') id: string,
+    @Param('memberId') memberId: string,
+    @Body() dto: MemberReportReasonDto,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.exclude(
+      +id,
+      +memberId,
+      dto,
+      req.user.username,
+    );
+  }
+
+  @Get(':id/member-report')
+  @Roles(Role.OFFICE_MANAGER)
+  getMemberReports(@Param('id') id: string) {
+    return this.memberReportService.findAll(+id);
+  }
+
+  @Post(':id/member-report')
+  @Roles(Role.OFFICE_MANAGER)
+  createMemberReport(
+    @Param('id') id: string,
+    @Body() dto: CreateMemberReportDto,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.create(
+      +id,
+      dto.memberId,
+      dto,
+      req.user.username,
+    );
+  }
+
+  /** Avant un ajout : ce compte est-il signalé ailleurs ? Nombre d'essais limité. */
+  @Get(':id/member-warning/:username')
+  @Roles(Role.PRESIDENT)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  getMemberWarning(@Param('username') username: string) {
+    return this.memberReportService.findWarning(username);
+  }
+
+  @Patch(':id/member-report/:reportId/maintain')
+  @Roles(Role.OFFICE_MANAGER)
+  maintainMemberReport(
+    @Param('id') id: string,
+    @Param('reportId') reportId: string,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.maintain(
+      +id,
+      +reportId,
+      req.user.username,
+    );
+  }
+
+  /** Retire le signalement : la ligne reste en base. */
+  @Delete(':id/member-report/:reportId')
+  @Roles(Role.OFFICE_MANAGER)
+  withdrawMemberReport(
+    @Param('id') id: string,
+    @Param('reportId') reportId: string,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.withdraw(
+      +id,
+      +reportId,
+      req.user.username,
+    );
+  }
+
   @Patch(':id/member/:memberId/roles')
   @Roles(Role.PRESIDENT)
   updateMemberRoles(
@@ -295,27 +378,55 @@ export class TontineController {
 
   @Post(':id/sanction')
   @Roles(Role.OFFICE_MANAGER)
-  createSanction(@Param('id') id: string, @Body() sanction: CreateSanctionDto) {
-    return this.tontineService.createSanction(+id, sanction);
+  async createSanction(
+    @Param('id') id: string,
+    @Body() sanction: CreateSanctionDto,
+    @Req() req: any,
+  ) {
+    const saved = await this.tontineService.createSanction(+id, sanction);
+    await this.memberReportService.syncSanction(
+      +id,
+      saved.id,
+      req.user.username,
+    );
+    return saved;
   }
 
   @Patch(':id/sanction/:sanctionId')
   @Roles(Role.OFFICE_MANAGER)
-  updateSanction(
+  async updateSanction(
     @Param('id') id: string,
     @Param('sanctionId') sanctionId: string,
-    @Body() sanction: any
+    @Body() sanction: any,
+    @Req() req: any,
   ) {
-    return this.tontineService.updateSanction(+id, +sanctionId, sanction);
+    const saved = await this.tontineService.updateSanction(
+      +id,
+      +sanctionId,
+      sanction,
+    );
+    await this.memberReportService.syncSanction(
+      +id,
+      +sanctionId,
+      req.user.username,
+    );
+    return saved;
   }
 
   @Delete(':id/sanction/:sanctionId')
   @Roles(Role.OFFICE_MANAGER)
-  deleteSanction(
+  async deleteSanction(
     @Param('id') id: string,
-    @Param('sanctionId') sanctionId: string
+    @Param('sanctionId') sanctionId: string,
+    @Req() req: any,
   ) {
-    return this.tontineService.removeSanction(+id, +sanctionId);
+    const removed = await this.tontineService.removeSanction(+id, +sanctionId);
+    await this.memberReportService.syncSanction(
+      +id,
+      +sanctionId,
+      req.user.username,
+    );
+    return removed;
   }
 
   // Deposist part

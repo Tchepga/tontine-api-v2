@@ -27,6 +27,7 @@ describe("Contrôles d'accès des tontines", () => {
     const controller = new TontineController(
       service as unknown as TontineService,
       {} as AuthentificationService,
+      {} as never,
     );
 
     let writeFile: jest.SpyInstance;
