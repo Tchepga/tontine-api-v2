@@ -2,6 +2,7 @@ import { DataSource } from 'typeorm';
 import { User } from 'src/authentification/entities/user.entity';
 import dataSourceFile from 'src/database/data-source';
 import { TontineFund1798408800000 } from 'src/database/migrations/1798408800000-TontineFund';
+import { RepairPotDistribution1798826400000 } from 'src/database/migrations/1798826400000-RepairPotDistribution';
 import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
 import { CreateDepositDto } from 'src/tontine/dto/create-deposit.dto';
@@ -53,6 +54,7 @@ describe('Fonds sur MySQL', () => {
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
+    await db.undoLastMigration();
 
     await rows(
       "INSERT INTO user (username, password, roles) VALUES ('awa', 'x', 'TONTINARD'), ('clea', 'x', 'TONTINARD')",
@@ -81,6 +83,17 @@ describe('Fonds sur MySQL', () => {
       (10, 'EUR', 'VALIDATED', '2026-02-05', 'FOND', 2, 1),
       (500, 'EUR', 'REJECTED', '2026-02-05', 'VERSEMENT', 2, 1)`);
 
+    // Comme en production : table laissée par une première version.
+    await rows(`CREATE TABLE pot_distribution (
+      id int NOT NULL AUTO_INCREMENT PRIMARY KEY, amount int NOT NULL,
+      currency varchar(255) NOT NULL, period datetime NOT NULL,
+      distributedAt datetime NOT NULL, notes varchar(255) NULL,
+      tontineId int NOT NULL, recipientId int NULL,
+      CONSTRAINT FK_ancienne FOREIGN KEY (recipientId) REFERENCES member (id))`);
+    await rows(
+      "INSERT INTO pot_distribution (amount, currency, period, distributedAt, tontineId, recipientId) VALUES (1200, 'EUR', '2026-04-05', '2026-04-05', 1, 1)",
+    );
+
     service = new TontineService(
       db,
       { findByUsername: async () => ({ id: 1 }) } as unknown as MemberService,
@@ -101,7 +114,9 @@ describe('Fonds sur MySQL', () => {
     expect([await cash(), await oldColumns()]).toEqual(before);
 
     const added = await rows('SELECT fundDue, fundAmount FROM deposit');
-    expect(added.every((d) => d.fundDue === 0 && d.fundAmount === 0)).toBe(true);
+    expect(added.every((d) => d.fundDue === 0 && d.fundAmount === 0)).toBe(
+      true,
+    );
     const [config] = await rows(
       'SELECT contributionPerShare, fundEnabled, fundPerShare FROM config_tontine',
     );
@@ -118,6 +133,19 @@ describe('Fonds sur MySQL', () => {
       reminderDaysBefore: 3,
       potDistributionEnabled: false,
     });
+  });
+
+  it('répare la table des pots sans perdre son ancien contenu', async () => {
+    expect(await rows('SELECT amount FROM pot_distribution_ancien')).toEqual([
+      { amount: 1200 },
+    ]);
+    expect(await service.getDistributions(1, 'awa')).toEqual([]);
+
+    // Relancée sur une table correcte, elle ne fait rien.
+    const runner = db.createQueryRunner();
+    await new RepairPotDistribution1798826400000().up(runner);
+    await runner.release();
+    expect(await rows('SELECT * FROM pot_distribution')).toEqual([]);
   });
 
   it("une insertion de l'ancienne API fonctionne encore", async () => {
@@ -234,7 +262,9 @@ describe('Fonds sur MySQL', () => {
       const spy = jest
         .spyOn(service as any, 'recalculateCashflow')
         .mockRejectedValueOnce(new Error('panne'));
-      await expect(service.removeDeposit(1, a.id, user)).rejects.toThrow('panne');
+      await expect(service.removeDeposit(1, a.id, user)).rejects.toThrow(
+        'panne',
+      );
       spy.mockRestore();
       expect([await cash(), await oldColumns()]).toEqual(before);
       expect(await withheld(a.id)).toEqual([10]);
@@ -283,7 +313,9 @@ describe('Fonds sur MySQL', () => {
       const before = await balance();
       await expect(give(10, '2026-12-28')).rejects.toThrow('déjà noté');
       await expect(give(before + 1, '2027-01-05')).rejects.toThrow('dépasse');
-      await expect(give(10, '2027-01-05', 99)).rejects.toThrow("n'appartient pas");
+      await expect(give(10, '2027-01-05', 99)).rejects.toThrow(
+        "n'appartient pas",
+      );
       expect(await balance()).toBe(before);
     });
 
@@ -299,10 +331,14 @@ describe('Fonds sur MySQL', () => {
 
     it('seul le bénéficiaire confirme, et l’annulation rend le montant', async () => {
       const [last] = await service.getDistributions(1, 'clea');
-      expect(last.recipient).toEqual({ id: 2, firstname: 'Clea', lastname: 'C' });
-      await expect(service.confirmDistribution(1, last.id, user)).rejects.toThrow(
-        'Seul le bénéficiaire',
-      );
+      expect(last.recipient).toEqual({
+        id: 2,
+        firstname: 'Clea',
+        lastname: 'C',
+      });
+      await expect(
+        service.confirmDistribution(1, last.id, user),
+      ).rejects.toThrow('Seul le bénéficiaire');
       await service.confirmDistribution(1, last.id, clea);
       const before = await balance();
       const [confirmed] = await service.getDistributions(1, 'awa');
