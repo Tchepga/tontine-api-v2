@@ -2,6 +2,7 @@ import {
   IsArray,
   IsBoolean,
   IsIn,
+  IsInt,
   IsNotEmpty,
   IsNotEmptyObject,
   IsNumber,
@@ -9,6 +10,8 @@ import {
   IsEnum,
   IsOptional,
   IsPositive,
+  Max,
+  Min,
   ValidateNested,
   IsDateString,
 } from 'class-validator';
@@ -83,6 +86,20 @@ export class CreateConfigTontineDto {
   @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Montant du fonds invalide' })
   @IsPositive({ message: 'Le fonds doit être positif' })
   fundPerShare?: number | null;
+
+  @IsOptional()
+  @IsBoolean()
+  reminderMissingDepositsEnabled?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(7)
+  reminderDaysBefore?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  potDistributionEnabled?: boolean;
 }
 
 export class CreateTontineDto {
@@ -119,6 +136,9 @@ export function createToConfigTontineDtoToConfigTontine(
     contributionPerShare,
     fundEnabled,
     fundPerShare,
+    reminderMissingDepositsEnabled,
+    reminderDaysBefore,
+    potDistributionEnabled,
   } = createConfigTontineDto;
   const configTontine = new ConfigTontine();
   configTontine.defaultLoanRate = defaultLoanRate;
@@ -132,6 +152,10 @@ export function createToConfigTontineDtoToConfigTontine(
   configTontine.contributionPerShare = contributionPerShare ?? null;
   configTontine.fundEnabled = fundEnabled ?? false;
   configTontine.fundPerShare = fundPerShare ?? null;
+  configTontine.reminderMissingDepositsEnabled =
+    reminderMissingDepositsEnabled ?? true;
+  configTontine.reminderDaysBefore = reminderDaysBefore ?? 3;
+  configTontine.potDistributionEnabled = potDistributionEnabled ?? false;
   return configTontine;
 }
 

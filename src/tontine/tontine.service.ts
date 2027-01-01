@@ -22,6 +22,7 @@ import {
 } from './dto/get-deposits-query.dto';
 import { DepositType } from './enum/deposit-type';
 import { PaginatedDepositsResponse } from './types/paginated-deposits';
+import { CreatePotDistributionDto } from './dto/create-pot-distribution.dto';
 import { CreateMeetingRapportDto } from './dto/create-meeting-rapport.dto';
 import { CreateSanctionDto } from './dto/create-sanction.dto';
 import {
@@ -35,6 +36,7 @@ import { CashFlow } from './entities/cashflow.entity';
 import { ConfigTontine } from './entities/config-tontine.entity';
 import { Deposit } from './entities/deposit.entity';
 import { MemberRole } from './entities/member-role.entity';
+import { PotDistribution } from './entities/pot-distribution.entity';
 import { RapportMeeting } from './entities/rapport-meeting.entity';
 import { RateMap } from './entities/rate-map.entity';
 import { Sanction } from './entities/sanction.entity';
@@ -416,6 +418,10 @@ export class TontineService {
     config.contributionPerShare = source.contributionPerShare;
     config.fundEnabled = source.fundEnabled;
     config.fundPerShare = source.fundPerShare;
+    config.reminderMissingDepositsEnabled =
+      source.reminderMissingDepositsEnabled;
+    config.reminderDaysBefore = source.reminderDaysBefore;
+    config.potDistributionEnabled = source.potDistributionEnabled;
     config.rateMaps =
       source.rateMaps?.map((rateMap) => {
         const entity = new RateMap();
@@ -959,7 +965,7 @@ export class TontineService {
     }
   }
 
-  /** Solde = report d'une tontine précédente + versements validés. */
+  /** Solde = report d'une tontine précédente + versements validés - pots remis. */
   private async recalculateCashflow(
     cashFlowId: number,
     manager: Repositories = this.dataSource,
@@ -977,7 +983,15 @@ export class TontineService {
     if (!cashflow) {
       throw new NotFoundException('Cashflow not found');
     }
-    const balance = (cashflow.openingBalance ?? 0) + totalDeposit;
+    const distributions = await manager.getRepository(PotDistribution).find({
+      where: { cashFlow: { id: cashFlowId } },
+    });
+    const totalDistributed = distributions.reduce(
+      (acc, { amount }) => acc + amount,
+      0,
+    );
+    const balance =
+      (cashflow.openingBalance ?? 0) + totalDeposit - totalDistributed;
     // Au centime près : les additions décimales laissent des résidus.
     cashflow.amount = roundToCents(balance);
     await manager.getRepository(CashFlow).save(cashflow);
@@ -1137,6 +1151,199 @@ export class TontineService {
     return { id: removed.id };
   }
 
+  /** Remises du pot, de la plus récente à la plus ancienne. */
+  async getDistributions(tontineId: number, username: string) {
+    const tontine = await this.assertIsMemberOfTontine(tontineId, username);
+    const distributions = await this.dataSource
+      .getRepository(PotDistribution)
+      .find({
+        where: { cashFlow: { id: tontine.cashFlow.id } },
+        relations: ['recipient', 'distributedBy'],
+        order: { period: 'DESC', id: 'DESC' },
+      });
+    return distributions.map((d) => this.toDistributionResponse(d));
+  }
+
+  async createDistribution(
+    tontineId: number,
+    dto: CreatePotDistributionDto,
+    user: User,
+  ) {
+    await this.assertTontineWritable(tontineId);
+    const tontine = await this.assertIsMemberOfTontine(
+      tontineId,
+      user.username,
+    );
+    if (!tontine.config.potDistributionEnabled) {
+      throw new BadRequestException(
+        "L'enregistrement de la remise du pot n'est pas activé.",
+      );
+    }
+    const recipient = tontine.members.find((m) => m.id === dto.recipientId);
+    if (!recipient) {
+      throw new NotFoundException("Ce membre n'appartient pas à cette tontine.");
+    }
+
+    const distribution = new PotDistribution();
+    distribution.amount = roundToCents(dto.amount);
+    distribution.currency = tontine.cashFlow.currency;
+    distribution.period = new Date(dto.period);
+    distribution.distributedAt = new Date();
+    distribution.confirmedAt = null;
+    distribution.notes = dto.notes?.trim() || null;
+    distribution.recipient = recipient;
+    distribution.distributedBy =
+      tontine.members.find((m) => m.user?.username === user.username) ?? null;
+    distribution.cashFlow = tontine.cashFlow;
+
+    const saved = await this.changeDeposits(tontine, async (manager) => {
+      const repository = manager.getRepository(PotDistribution);
+      const { loopPeriod } = tontine.config;
+      const key = periodKey(distribution.period, loopPeriod);
+      const received = await repository.find({
+        where: {
+          cashFlow: { id: tontine.cashFlow.id },
+          recipient: { id: recipient.id },
+        },
+      });
+      if (received.some((d) => periodKey(d.period, loopPeriod) === key)) {
+        throw new ConflictException(
+          'Le pot de ce membre est déjà noté pour cette période.',
+        );
+      }
+      const cashFlow = await manager
+        .getRepository(CashFlow)
+        .findOne({ where: { id: tontine.cashFlow.id } });
+      if (distribution.amount > cashFlow.amount) {
+        throw new BadRequestException('Le pot dépasse le solde de la caisse.');
+      }
+      const created = await repository.save(distribution);
+      await this.recalculateCashflow(tontine.cashFlow.id, manager);
+      return created;
+    });
+
+    this.notifyDistribution(
+      Action.CREATE,
+      tontine,
+      user,
+      `Le pot a été remis à ${recipient.firstname} ${recipient.lastname}`,
+    );
+    return this.toDistributionResponse(saved);
+  }
+
+  /** Seul le bénéficiaire peut confirmer qu'il a reçu le pot. */
+  async confirmDistribution(
+    tontineId: number,
+    distributionId: number,
+    user: User,
+  ) {
+    await this.assertTontineWritable(tontineId);
+    const tontine = await this.assertIsMemberOfTontine(
+      tontineId,
+      user.username,
+    );
+    const repository = this.dataSource.getRepository(PotDistribution);
+    const distribution = await repository.findOne({
+      where: { id: distributionId, cashFlow: { id: tontine.cashFlow.id } },
+      relations: ['recipient', 'recipient.user', 'distributedBy'],
+    });
+    if (!distribution) {
+      throw new NotFoundException('Remise introuvable.');
+    }
+    if (distribution.recipient.user?.username !== user.username) {
+      throw new ForbiddenException(
+        'Seul le bénéficiaire peut confirmer la réception du pot.',
+      );
+    }
+    if (!distribution.confirmedAt) {
+      distribution.confirmedAt = new Date();
+      await repository.update(distribution.id, {
+        confirmedAt: distribution.confirmedAt,
+      });
+      const { firstname, lastname } = distribution.recipient;
+      this.notifyDistribution(
+        Action.UPDATE,
+        tontine,
+        user,
+        `${firstname} ${lastname} a confirmé avoir reçu le pot`,
+      );
+    }
+    return this.toDistributionResponse(distribution);
+  }
+
+  /** Annule une remise notée par erreur : son montant revient dans le solde. */
+  async removeDistribution(
+    tontineId: number,
+    distributionId: number,
+    user: User,
+  ) {
+    await this.assertTontineWritable(tontineId);
+    const tontine = await this.assertIsMemberOfTontine(
+      tontineId,
+      user.username,
+    );
+    await this.changeDeposits(tontine, async (manager) => {
+      const repository = manager.getRepository(PotDistribution);
+      const distribution = await repository.findOne({
+        where: { id: distributionId, cashFlow: { id: tontine.cashFlow.id } },
+      });
+      if (!distribution) {
+        throw new NotFoundException('Remise introuvable.');
+      }
+      await repository.remove(distribution);
+      await this.recalculateCashflow(tontine.cashFlow.id, manager);
+    });
+    this.notifyDistribution(
+      Action.DELETE,
+      tontine,
+      user,
+      'Une remise du pot a été annulée',
+    );
+    return { id: distributionId };
+  }
+
+  /**
+   * Type « deposit » : les versions déjà installées de l'application ne savent
+   * pas lire un nouveau type. Un échec n'annule pas la remise.
+   */
+  private notifyDistribution(
+    action: Action,
+    tontine: Tontine,
+    user: User,
+    message: string,
+  ) {
+    Promise.resolve(
+      this.notificationService.create(
+        { action, tontineId: tontine.id, type: TypeNotification.DEPOSIT },
+        user,
+        message,
+      ),
+    ).catch((error) => console.error(error));
+  }
+
+  /** Sans les coordonnées des membres. */
+  private toDistributionResponse(distribution: PotDistribution) {
+    const person = (member: Member | null) =>
+      member && {
+        id: member.id,
+        firstname: member.firstname,
+        lastname: member.lastname,
+      };
+    const { id, amount, currency, period, distributedAt, confirmedAt, notes } =
+      distribution;
+    return {
+      id,
+      amount,
+      currency,
+      period,
+      distributedAt,
+      confirmedAt,
+      notes,
+      recipient: person(distribution.recipient),
+      distributedBy: person(distribution.distributedBy),
+    };
+  }
+
   async setSelectedTontine(id: number, username: string) {
     const member = await this.memberService.findByUsername(username);
     if (!member) {
@@ -1281,6 +1488,13 @@ export class TontineService {
       config.fundEnabled = updateConfigDto.fundEnabled;
     if (updateConfigDto.fundPerShare !== undefined)
       config.fundPerShare = updateConfigDto.fundPerShare;
+    if (updateConfigDto.reminderMissingDepositsEnabled != null)
+      config.reminderMissingDepositsEnabled =
+        updateConfigDto.reminderMissingDepositsEnabled;
+    if (updateConfigDto.reminderDaysBefore != null)
+      config.reminderDaysBefore = updateConfigDto.reminderDaysBefore;
+    if (updateConfigDto.potDistributionEnabled != null)
+      config.potDistributionEnabled = updateConfigDto.potDistributionEnabled;
     this.assertFundConfig(config);
 
     // L'application ne reçoit pas les taux enregistrés : sa liste ne contient

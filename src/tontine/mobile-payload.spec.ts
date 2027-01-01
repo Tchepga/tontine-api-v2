@@ -57,6 +57,29 @@ describe("Réglages envoyés par l'application", () => {
     expect(dto.config).toEqual({ ...config, rateMaps: [] });
   });
 
+  it('active les rappels et pas la remise du pot par défaut', async () => {
+    expect(
+      createToConfigTontineDtoToConfigTontine(await parseConfig(config)),
+    ).toMatchObject({
+      reminderMissingDepositsEnabled: true,
+      reminderDaysBefore: 3,
+      potDistributionEnabled: false,
+    });
+    const chosen = {
+      reminderMissingDepositsEnabled: false,
+      reminderDaysBefore: 0,
+      potDistributionEnabled: true,
+    };
+    expect(
+      createToConfigTontineDtoToConfigTontine(
+        await parseConfig({ ...config, ...chosen }),
+      ),
+    ).toMatchObject(chosen);
+    await expect(
+      parseConfig({ ...config, reminderDaysBefore: 8 }),
+    ).rejects.toThrow();
+  });
+
   it('garde le nombre maximum de membres choisi à la création', async () => {
     const dto = await parseConfig({ ...config, countMaxMember: 20 });
     expect(createToConfigTontineDtoToConfigTontine(dto).countMaxMember).toBe(

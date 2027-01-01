@@ -8,6 +8,7 @@ import { CashFlow } from './entities/cashflow.entity';
 import { ConfigTontine } from './entities/config-tontine.entity';
 import { Deposit } from './entities/deposit.entity';
 import { Tontine } from './entities/tontine.entity';
+import { PotDistribution } from './entities/pot-distribution.entity';
 import { StatusDeposit } from './enum/status-deposit';
 import { TontineStatus } from './enum/tontine-status';
 import { TontineService } from './tontine.service';
@@ -57,6 +58,7 @@ describe('Solde reporté après redémarrage', () => {
           },
         },
       ],
+      [PotDistribution, { find: async () => [] }],
       [CashFlow, { findOne: async () => cashflow, save: async (c) => c }],
       [ConfigTontine, { findOne: async () => ({ id: 3, rateMaps: [] }) }],
     ]);

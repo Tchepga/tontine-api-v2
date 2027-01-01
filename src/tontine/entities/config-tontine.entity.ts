@@ -43,6 +43,17 @@ export class ConfigTontine {
   @Column({ type: 'double', nullable: true })
   fundPerShare: number | null;
 
+  /** Rappels programmés par l'application, sur le téléphone de chaque membre. */
+  @Column({ default: true })
+  reminderMissingDepositsEnabled: boolean;
+
+  @Column({ default: 3 })
+  reminderDaysBefore: number;
+
+  /** Enregistrement des remises du pot. À activer par chaque tontine. */
+  @Column({ default: false })
+  potDistributionEnabled: boolean;
+
   @OneToMany(() => RateMap, (rateMap) => rateMap.configTontine, {
     cascade: true,
   })

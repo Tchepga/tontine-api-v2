@@ -27,7 +27,8 @@ export class NotificationService {
     return isTokenAccountActive(this.dataSource, payload);
   }
 
-  async create(data: CreateNotificationDto, user: User) {
+  /** `message` remplace le texte habituel du type et de l'action. */
+  async create(data: CreateNotificationDto, user: User, message?: string) {
 
     const tontine = await this.dataSource.getRepository(Tontine).findOne({
       where: { id: data.tontineId },
@@ -53,7 +54,7 @@ export class NotificationService {
 
 
     const notification = new Notification();
-    notification.message = messageNotification(data);
+    notification.message = message ?? messageNotification(data);
     notification.createdAt = new Date();
     notification.isRead = false;
     notification.tontine = tontine;

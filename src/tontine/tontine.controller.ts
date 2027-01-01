@@ -23,6 +23,7 @@ import { SkipTontineContext } from 'src/authentification/entities/roles/skip-ton
 import { UpdateDepositStatusDto } from './dto/update-deposit-status.dto';
 import { CreateDepositDto } from './dto/create-deposit.dto';
 import { GetDepositsQueryDto } from './dto/get-deposits-query.dto';
+import { CreatePotDistributionDto } from './dto/create-pot-distribution.dto';
 import { CreateMeetingRapportDto } from './dto/create-meeting-rapport.dto';
 import { CreateSanctionDto } from './dto/create-sanction.dto';
 import {
@@ -377,6 +378,51 @@ export class TontineController {
       +id,
       +depositId,
       dto.status,
+      req.user,
+    );
+  }
+
+  @Get(':id/distribution')
+  @Roles(Role.TONTINARD)
+  getDistributions(@Param('id') id: string, @Req() req: any) {
+    return this.tontineService.getDistributions(+id, req.user.username);
+  }
+
+  @Post(':id/distribution')
+  @Roles(Role.ACCOUNT_MANAGER)
+  createDistribution(
+    @Param('id') id: string,
+    @Body() dto: CreatePotDistributionDto,
+    @Req() req: any,
+  ) {
+    return this.tontineService.createDistribution(+id, dto, req.user);
+  }
+
+  /** Réservé au bénéficiaire : vérifié par le service. */
+  @Patch(':id/distribution/:distributionId/confirm')
+  @Roles(Role.TONTINARD)
+  confirmDistribution(
+    @Param('id') id: string,
+    @Param('distributionId') distributionId: string,
+    @Req() req: any,
+  ) {
+    return this.tontineService.confirmDistribution(
+      +id,
+      +distributionId,
+      req.user,
+    );
+  }
+
+  @Delete(':id/distribution/:distributionId')
+  @Roles(Role.ACCOUNT_MANAGER)
+  deleteDistribution(
+    @Param('id') id: string,
+    @Param('distributionId') distributionId: string,
+    @Req() req: any,
+  ) {
+    return this.tontineService.removeDistribution(
+      +id,
+      +distributionId,
       req.user,
     );
   }
