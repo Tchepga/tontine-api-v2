@@ -128,12 +128,6 @@ export class RolesGuard implements CanActivate {
   }
 
   private buildForbiddenMessage(requiredRoles: Role[]): string {
-    if (
-      requiredRoles.includes(Role.PRESIDENT) &&
-      requiredRoles.includes(Role.SECRETARY)
-    ) {
-      return 'Seuls le président et le secrétaire peuvent effectuer cette action.';
-    }
     if (requiredRoles.includes(Role.PRESIDENT)) {
       return 'Seul le président peut effectuer cette action.';
     }
@@ -165,9 +159,8 @@ export class RolesGuard implements CanActivate {
       return true;
     }
 
-    // Quand le président est cité, la liste est exacte : sans équivalence.
     if (requiredRoles.includes(Role.PRESIDENT)) {
-      return requiredRoles.some((role) => userRoles.includes(role));
+      return userRoles.includes(Role.PRESIDENT);
     }
 
     if (requiredRoles.includes(Role.ACCOUNT_MANAGER)) {

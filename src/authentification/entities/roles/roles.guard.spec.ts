@@ -119,7 +119,7 @@ describe('RolesGuard', () => {
 
   it.each([
     [Role.PRESIDENT, true],
-    [Role.SECRETARY, true],
+    [Role.SECRETARY, false],
     [Role.VICE_PRESIDENT, false],
     [Role.ACCOUNT_MANAGER, false],
     [Role.OFFICE_MANAGER, false],
@@ -148,7 +148,7 @@ describe('RolesGuard', () => {
       await expect(result).resolves.toBe(true);
     } else {
       await expect(result).rejects.toThrow(
-        'Seuls le président et le secrétaire',
+        'Seul le président',
       );
     }
   });
