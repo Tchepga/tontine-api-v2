@@ -60,6 +60,7 @@ describe('Fonds sur MySQL', () => {
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
+    await db.undoLastMigration();
 
     await rows(
       "INSERT INTO user (username, password, roles) VALUES ('awa', 'x', 'TONTINARD'), ('clea', 'x', 'TONTINARD')",
@@ -354,6 +355,53 @@ describe('Fonds sur MySQL', () => {
     });
   });
 
+  it("partage selon l'ancienneté, puis la reprend à la relance", async () => {
+    const before = await service.getMembersContributions(1, 'awa');
+    expect(before[0]).not.toHaveProperty('seniorityYears');
+    await rows(
+      'INSERT INTO member_seniority (tontineId, memberId, years, openingCapital) VALUES (1, 1, 3, 200), (1, 2, 1, 200)',
+    );
+    const members = await service.getMembersContributions(1, 'awa');
+    expect(members.map((m) => m.seniorityYears)).toEqual([3, 1]);
+    expect(members[0].capital).toBeGreaterThan(200);
+
+    const balance = (await cash()).amount;
+    const { closureSummary } = await service.closeTontine(1);
+    const shares = closureSummary.memberShares;
+    const sum = (key: 'shareAmount' | 'sharePercent') =>
+      shares.reduce((acc, share) => acc + share[key], 0);
+    expect(sum('shareAmount')).toBeCloseTo(balance, 2);
+    expect(sum('sharePercent')).toBeCloseTo(100, 1);
+    for (const share of shares) {
+      expect(share.shareAmount).toBeCloseTo(
+        share.capital + share.gainAmount,
+        2,
+      );
+    }
+
+    const next = await service.restartTontine(1, {});
+    expect(
+      await rows(
+        `SELECT memberId, years, openingCapital FROM member_seniority WHERE tontineId = ${next.id} ORDER BY memberId`,
+      ),
+    ).toEqual(
+      shares.map((share) => ({
+        memberId: share.memberId,
+        years: share.seniorityYears + 1,
+        openingCapital: share.shareAmount,
+      })),
+    );
+
+    await rows(
+      `DELETE FROM tontine_members_member WHERE tontineId = ${next.id}`,
+    );
+    await rows(`DELETE FROM member_role WHERE tontineId = ${next.id}`);
+    await rows(`DELETE FROM tontine WHERE id = ${next.id}`);
+    await rows(
+      "UPDATE tontine SET status = 'ACTIVE', closedAt = NULL, closureSnapshot = NULL WHERE id = 1",
+    );
+  });
+
   describe('signalement des membres', () => {
     const { UNPAID, OTHER } = ReportReason;
     let reports: MemberReportService;
@@ -605,6 +653,8 @@ describe('Fonds sur MySQL', () => {
 
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
+    await db.undoLastMigration();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();

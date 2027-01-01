@@ -36,6 +36,7 @@ import { CashFlow } from './entities/cashflow.entity';
 import { ConfigTontine } from './entities/config-tontine.entity';
 import { Deposit } from './entities/deposit.entity';
 import { MemberRole } from './entities/member-role.entity';
+import { MemberSeniority } from './entities/member-seniority.entity';
 import { PotDistribution } from './entities/pot-distribution.entity';
 import { RapportMeeting } from './entities/rapport-meeting.entity';
 import { RateMap } from './entities/rate-map.entity';
@@ -60,6 +61,11 @@ import {
   periodKey,
   roundToCents,
 } from './utilities/fund.helper';
+import {
+  pendingPot,
+  SeniorityShare,
+  shareBySeniority,
+} from './utilities/seniority.helper';
 import { hasDuplicateTontineTitle } from './utilities/tontine-title.helper';
 import { RestartTontineDto } from './dto/restart-tontine.dto';
 import { TontineStatus } from './enum/tontine-status';
@@ -386,6 +392,21 @@ export class TontineService {
         await memberRoleRepo.save(memberRole);
       }
 
+      // Un an de plus, et l'argent reçu à la clôture comme argent de départ.
+      const bySeniority = (source.closureSnapshot?.memberShares ?? []).filter(
+        (share) =>
+          share.seniorityYears != null &&
+          source.members.some((member) => member.id === share.memberId),
+      );
+      for (const share of bySeniority) {
+        await queryRunner.manager.getRepository(MemberSeniority).save({
+          tontineId: tontineSaved.id,
+          memberId: share.memberId,
+          years: share.seniorityYears + 1,
+          openingCapital: carryOverCash ? share.shareAmount : 0,
+        });
+      }
+
       await queryRunner.commitTransaction();
       return this.findOneWithScopedRoles(tontineSaved.id);
     } catch (err) {
@@ -449,6 +470,11 @@ export class TontineService {
     );
     const remainingBalance = tontine.cashFlow.amount;
     const memberCount = tontine.members.length;
+    const bySeniority = await this.computeSeniorityShares(
+      tontine,
+      deposits,
+      false,
+    );
 
     return tontine.members.map((member) => {
       const stats = statsByMember.get(member.id) ?? {
@@ -477,6 +503,7 @@ export class TontineService {
         lastDeposit: stats.lastDeposit?.toISOString() ?? null,
         sharePercent,
         shareAmount,
+        ...bySeniority?.get(member.id),
       };
     });
   }
@@ -565,6 +592,11 @@ export class TontineService {
     );
     const remainingBalance = tontine.cashFlow.amount;
     const memberCount = tontine.members.length;
+    const bySeniority = await this.computeSeniorityShares(
+      tontine,
+      deposits,
+      true,
+    );
 
     return tontine.members.map((member) => {
       const totalDeposits = statsByMember.get(member.id)?.totalApproved ?? 0;
@@ -582,8 +614,51 @@ export class TontineService {
         totalDeposits,
         shareAmount,
         sharePercent,
+        ...bySeniority?.get(member.id),
       };
     });
+  }
+
+  /**
+   * Parts selon l'ancienneté, ou `null` si la tontine n'en tient pas compte. À
+   * la clôture, toute la caisse est partagée ; avant, le pot en cours est mis
+   * de côté.
+   */
+  private async computeSeniorityShares(
+    tontine: Tontine,
+    deposits: Deposit[],
+    closing: boolean,
+  ): Promise<Map<number, SeniorityShare> | null> {
+    const seniorities = await this.dataSource
+      .getRepository(MemberSeniority)
+      .find({ where: { tontineId: tontine.id } });
+    if (!seniorities.length) {
+      return null;
+    }
+    const members = tontine.members.map((member) => {
+      const seniority = seniorities.find((s) => s.memberId === member.id);
+      const fund = deposits
+        .filter(
+          (d) =>
+            d.author.id === member.id && d.status === StatusDeposit.APPROVED,
+        )
+        .reduce((acc, d) => acc + fundOf(d), 0);
+      return {
+        memberId: member.id,
+        years: seniority?.years ?? 1,
+        capital: (seniority?.openingCapital ?? 0) + fund,
+      };
+    });
+    let cash = tontine.cashFlow.amount;
+    if (!closing) {
+      const distributions = await this.dataSource
+        .getRepository(PotDistribution)
+        .find({ where: { cashFlow: { id: tontine.cashFlow.id } } });
+      cash -= pendingPot(deposits, distributions, tontine.config.loopPeriod);
+    }
+    return new Map(
+      shareBySeniority(members, roundToCents(cash)).map((s) => [s.memberId, s]),
+    );
   }
 
   /** Une tontine désactivée est introuvable, en lecture comme en écriture. */

@@ -1,3 +1,4 @@
+import { MemberSeniority } from './entities/member-seniority.entity';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
@@ -339,6 +340,14 @@ describe('TontineService', () => {
 
   // ... autres tests existants ...
 
+  /** Aucune ancienneté enregistrée : les parts suivent les versements. */
+  const mockRepositoriesWithoutSeniority = (repository: unknown) =>
+    mockDataSource.getRepository.mockImplementation((entity: unknown) =>
+      entity === MemberSeniority
+        ? { find: jest.fn().mockResolvedValue([]) }
+        : repository,
+    );
+
   describe('closeTontine', () => {
     it('should close an active tontine and snapshot member shares', async () => {
       const mockTontine = {
@@ -354,7 +363,7 @@ describe('TontineService', () => {
       };
 
       mockQueryBuilder.getOne.mockResolvedValue(mockTontine);
-      mockDataSource.getRepository.mockReturnValue({
+      mockRepositoriesWithoutSeniority({
         find: jest.fn().mockResolvedValue([
           {
             status: StatusDeposit.APPROVED,
@@ -554,7 +563,7 @@ describe('TontineService', () => {
       const lastDepositDate = new Date('2026-03-01T12:00:00.000Z');
 
       mockQueryBuilder.getOne.mockResolvedValue(mockTontine);
-      mockDataSource.getRepository.mockReturnValue({
+      mockRepositoriesWithoutSeniority({
         find: jest.fn().mockResolvedValue([
           {
             status: StatusDeposit.APPROVED,
@@ -632,7 +641,7 @@ describe('TontineService', () => {
 
     it('should split equally when no approved deposits', async () => {
       mockQueryBuilder.getOne.mockResolvedValue(mockTontine);
-      mockDataSource.getRepository.mockReturnValue({
+      mockRepositoriesWithoutSeniority({
         find: jest.fn().mockResolvedValue([
           {
             status: StatusDeposit.PENDING,
@@ -662,7 +671,7 @@ describe('TontineService', () => {
         ...mockTontine,
         status: TontineStatus.CLOSED,
       });
-      mockDataSource.getRepository.mockReturnValue({
+      mockRepositoriesWithoutSeniority({
         find: jest.fn().mockResolvedValue([]),
         findOne: jest.fn(),
         save: jest.fn(),
@@ -725,7 +734,7 @@ describe('TontineService', () => {
     beforeEach(() => {
       mockQueryBuilder.getManyAndCount.mockResolvedValue([mockDeposits, 42]);
       mockQueryBuilder.getOne.mockResolvedValue(mockTontine);
-      mockDataSource.getRepository.mockReturnValue({
+      mockRepositoriesWithoutSeniority({
         // Versements validés, pour le total du fonds.
         find: jest.fn().mockResolvedValue([
           mockDeposits[0],
