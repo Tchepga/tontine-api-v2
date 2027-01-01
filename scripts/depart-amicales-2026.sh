@@ -5,10 +5,11 @@
 #   depart-amicales-2026.sh appliquer  sauvegarde puis corrige
 #   depart-amicales-2026.sh annuler    remet le solde d'avant
 #
-# Départ donné par le propriétaire : 3 615,00 € moins 914,31 € de retraits =
-# 2 700,69 €. Les reports 2025 enregistrés font 2 275,24 € : il manque 425,45 €.
-# L'écart est ajouté à openingBalance et au solde. Les reports par membre ne
-# changent pas, car leur répartition n'est pas connue.
+# Départ : 3 615,00 € moins 1 376,56 € de retraits = 2 238,44 €. Les reports
+# 2025 enregistrés font 2 275,24 €, soit 36,80 € de trop : l'écart est retiré de
+# openingBalance et du solde. Les reports par membre ne changent pas.
+# Corrige aussi une base où la première version (départ de 2 700,69 €,
+# ajustement de -12 774,55 €) a déjà été appliquée.
 # À lancer après fond-en-caisse-amicales-2026.sh.
 #
 # ENV_FILE    : fichier avec DB_* (défaut : /root/config/.env-tontine-api)
@@ -18,9 +19,11 @@ set -euo pipefail
 MODE="${1:-controle}"
 ENV_FILE="${ENV_FILE:-/root/config/.env-tontine-api}"
 BACKUP_DIR="${BACKUP_DIR:-$HOME/sauvegardes}"
+# openingBalance : 11 pots remis, puis avec l'ancien et le nouveau départ.
+INITIAL=-13200 ANCIEN=-12774.55 CORRIGE=-13236.8
 case "$MODE" in
-controle | appliquer) AVANT=-13200 APRES=-12774.55 ECART=425.45 ;;
-annuler) AVANT=-12774.55 APRES=-13200 ECART=-425.45 ;;
+controle | appliquer) CIBLE=$CORRIGE ;;
+annuler) CIBLE=$INITIAL ;;
 *)
   echo "Mode inconnu : $MODE (controle, appliquer ou annuler)" >&2
   exit 1
@@ -66,22 +69,29 @@ if [[ "$MODE" == controle ]]; then
 $LECTURE
 $VERIFS
 SELECT @verse versements_valides, @reports dont_reports_2025, @remis pots_notes_dans_l_app, @ajustement ajustement_actuel;
-SELECT @solde solde_actuel, IF(ABS(@ajustement + 13200) < 0.01, ROUND(@solde + 425.45, 2), 'aucun changement') solde_apres_correction;
+SELECT @solde solde_actuel, IF(ABS(@ajustement - ($CIBLE)) < 0.01, 'aucun changement', ROUND(@solde + ($CIBLE) - @ajustement, 2)) solde_apres_correction;
 SQL
   case "$AJUSTEMENT" in
-  -13200) echo "Le montant de départ n'est pas encore corrigé." ;;
-  -12774.55) echo "Le montant de départ est déjà corrigé (2 700,69 €)." ;;
+  "$INITIAL") echo "Le montant de départ n'est pas encore corrigé." ;;
+  "$ANCIEN") echo "L'ancienne correction (2 700,69 €) est en place : « appliquer » la remplacera." ;;
+  "$CORRIGE") echo "Le montant de départ est déjà corrigé (2 238,44 €)." ;;
   *) echo "Ajustement inattendu ($AJUSTEMENT) : « appliquer » refusera d'écrire." ;;
   esac
   echo "Contrôle terminé, rien n'a été modifié."
   exit 0
 fi
 
-if [[ "$AJUSTEMENT" == "$APRES" ]]; then
+if [[ "$AJUSTEMENT" == "$CIBLE" ]]; then
   echo "Déjà fait, rien à changer."
   exit 0
 fi
-[[ "$AJUSTEMENT" == "$AVANT" ]] || { echo "Ajustement inattendu ($AJUSTEMENT), rien n'est modifié." >&2; exit 1; }
+case "$AJUSTEMENT" in
+"$INITIAL" | "$ANCIEN" | "$CORRIGE") ;;
+*)
+  echo "Ajustement inattendu ($AJUSTEMENT), rien n'est modifié." >&2
+  exit 1
+  ;;
+esac
 
 mkdir -p "$BACKUP_DIR" && chmod 700 "$BACKUP_DIR"
 F="$BACKUP_DIR/tontine-avant-depart-$(date +%Y%m%d-%H%M%S).sql"
@@ -97,9 +107,9 @@ START TRANSACTION;
 SELECT c.id INTO @verrou FROM cash_flow c JOIN tontine t ON t.cashFlowId = c.id WHERE t.title = 'Les Amicales 2026' LIMIT 1 FOR UPDATE;
 $LECTURE
 $VERIFS
-SELECT IF(@v1 AND @v2 AND @v3 AND ABS(@ajustement - ($AVANT)) < 0.01, 'Vérifications réussies', (SELECT 1 UNION SELECT 2)) etat;
-UPDATE cash_flow SET amount = ROUND(amount + ($ECART), 2), openingBalance = ROUND(openingBalance + ($ECART), 2) WHERE id = @cf;
-UPDATE maj_amicales_2026 SET nouveauSolde = ROUND(nouveauSolde + ($ECART), 2);
+SELECT IF(@v1 AND @v2 AND @v3 AND ABS(@ajustement - ($AJUSTEMENT)) < 0.01, 'Vérifications réussies', (SELECT 1 UNION SELECT 2)) etat;
+UPDATE cash_flow SET amount = ROUND(amount + ($CIBLE) - @ajustement, 2), openingBalance = ROUND(openingBalance + ($CIBLE) - @ajustement, 2) WHERE id = @cf;
+UPDATE maj_amicales_2026 SET nouveauSolde = ROUND(nouveauSolde + ($CIBLE) - @ajustement, 2);
 COMMIT;
 SELECT @solde solde_avant, amount solde_apres, openingBalance ajustement FROM cash_flow WHERE id = @cf;
 SQL
