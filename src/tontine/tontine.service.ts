@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   HttpException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Role } from 'src/authentification/entities/roles/roles.enum';
@@ -11,7 +12,7 @@ import { User } from 'src/authentification/entities/user.entity';
 import { Member } from 'src/member/entities/member.entity';
 import { MemberService } from 'src/member/member.service';
 import { ErrorCode } from 'src/shared/utilities/error-code';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, Not } from 'typeorm';
 import { CreateDepositDto } from './dto/create-deposit.dto';
 import {
   DEPOSITS_DEFAULT_LIMIT,
@@ -55,6 +56,12 @@ import { PartOrder } from './entities/part-order.entity';
 import { CreateMemberDto } from 'src/member/dto/create-member.dto';
 import { isMemberOfTontine } from './utilities/service.helper';
 import {
+  buildClosureReport,
+  closureReportPdf,
+  closureReportText,
+} from './utilities/closure-report.helper';
+import { saveRapportFile } from './utilities/rapport-file.helper';
+import {
   distributeFund,
   fundDueFor,
   fundOf,
@@ -89,6 +96,7 @@ interface MemberDepositStats {
 
 @Injectable()
 export class TontineService {
+  private readonly logger = new Logger(TontineService.name);
 
   constructor(
     private readonly dataSource: DataSource,
@@ -262,10 +270,17 @@ export class TontineService {
     return tontine;
   }
 
-  async closeTontine(tontineId: number): Promise<{
-    tontine: Tontine;
-    closureSummary: ClosureSummaryResponse;
-  }> {
+  /**
+   * Clôture la tontine et range son rapport avec ceux des réunions. Les champs
+   * de la tontine sont aussi à la racine de la réponse : c'est là que l'app les
+   * lit.
+   */
+  async closeTontine(
+    tontineId: number,
+    username: string,
+  ): Promise<
+    Tontine & { tontine: Tontine; closureSummary: ClosureSummaryResponse }
+  > {
     const tontine = await this.findOne(tontineId);
     if (!tontine) {
       throw new NotFoundException('Tontine not found');
@@ -287,16 +302,80 @@ export class TontineService {
       memberShares,
     };
 
-    tontine.status = TontineStatus.CLOSED;
-    tontine.closedAt = closedAt;
-    tontine.closureSnapshot = closureSnapshot;
+    const rapport = await this.buildClosureRapport(
+      tontine,
+      username,
+      closedAt,
+      closureSnapshot,
+    );
 
-    const saved = await this.dataSource.getRepository(Tontine).save(tontine);
+    // Tout ou rien, et une seule fois même si deux demandes arrivent ensemble.
+    await this.dataSource.transaction(async (manager) => {
+      const { affected } = await manager.getRepository(Tontine).update(
+        { id: tontineId, status: Not(TontineStatus.CLOSED) },
+        { status: TontineStatus.CLOSED, closedAt, closureSnapshot },
+      );
+      if (!affected) {
+        throw new BadRequestException({
+          message: 'Cette tontine est déjà clôturée.',
+          errorCode: ErrorCode.TONTINE_ALREADY_CLOSED,
+        });
+      }
+      await manager.getRepository(RapportMeeting).save(rapport);
+    });
 
+    const saved = await this.withTontineScopedRoles(
+      Object.assign(tontine, {
+        status: TontineStatus.CLOSED,
+        closedAt,
+        closureSnapshot,
+      }),
+    );
     return {
+      ...saved,
       tontine: saved,
       closureSummary: this.buildClosureSummary(saved),
     };
+  }
+
+  private async buildClosureRapport(
+    tontine: Tontine,
+    username: string,
+    closedAt: Date,
+    snapshot: ClosureSnapshot,
+  ): Promise<RapportMeeting> {
+    const author = await this.memberService.findByUsername(username);
+    if (!author) {
+      throw new NotFoundException('Member not found');
+    }
+    const report = buildClosureReport({
+      tontineTitle: tontine.title,
+      closedAt,
+      closedBy: `${author.firstname ?? ''} ${author.lastname ?? ''}`.trim(),
+      openingBalance: tontine.cashFlow.openingBalance,
+      deposits: await this.getDepositsForTontine(tontine.cashFlow.id),
+      distributions: await this.dataSource
+        .getRepository(PotDistribution)
+        .find({ where: { cashFlow: { id: tontine.cashFlow.id } } }),
+      snapshot,
+    });
+
+    const rapport = new RapportMeeting();
+    rapport.title = report.title;
+    rapport.content = closureReportText(report);
+    rapport.author = author;
+    rapport.tontine = tontine;
+    rapport.createdAt = closedAt;
+    try {
+      rapport.attachmentFilename = await saveRapportFile(
+        'rapport-de-cloture.pdf',
+        await closureReportPdf(report),
+      );
+    } catch (error) {
+      // Le texte suffit : un disque plein ne doit pas empêcher la clôture.
+      this.logger.error('PDF du rapport de clôture non créé', error);
+    }
+    return rapport;
   }
 
   async getClosureSummary(

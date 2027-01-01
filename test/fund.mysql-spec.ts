@@ -61,6 +61,7 @@ describe('Fonds sur MySQL', () => {
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
+    await db.undoLastMigration();
 
     await rows(
       "INSERT INTO user (username, password, roles) VALUES ('awa', 'x', 'TONTINARD'), ('clea', 'x', 'TONTINARD')",
@@ -366,7 +367,7 @@ describe('Fonds sur MySQL', () => {
     expect(members[0].capital).toBeGreaterThan(200);
 
     const balance = (await cash()).amount;
-    const { closureSummary } = await service.closeTontine(1);
+    const { closureSummary } = await service.closeTontine(1, 'awa');
     const shares = closureSummary.memberShares;
     const sum = (key: 'shareAmount' | 'sharePercent') =>
       shares.reduce((acc, share) => acc + share[key], 0);
@@ -378,6 +379,20 @@ describe('Fonds sur MySQL', () => {
         2,
       );
     }
+
+    const [rapport] = await service.getRapports(1, 'awa');
+    expect(rapport.author.id).toBe(1);
+    expect(rapport.content.length).toBeGreaterThan(255);
+    expect(rapport.content).toContain('Solde à la clôture');
+    // Tous les mouvements sont expliqués, sans écart.
+    expect(rapport.content).not.toContain('Autres mouvements');
+    expect(rapport.attachmentFilename).toMatch(/\.pdf$/);
+    await expect(service.closeTontine(1, 'awa')).rejects.toThrow();
+    await expect(
+      service.removeRapport(1, rapport.id, 'awa'),
+    ).rejects.toThrow();
+    expect(await service.getRapports(1, 'awa')).toHaveLength(1);
+    await rows('DELETE FROM rapport_meeting');
 
     const next = await service.restartTontine(1, {});
     expect(
