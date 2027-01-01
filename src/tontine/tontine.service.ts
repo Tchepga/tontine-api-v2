@@ -424,6 +424,7 @@ export class TontineService {
       source.reminderMissingDepositsEnabled;
     config.reminderDaysBefore = source.reminderDaysBefore;
     config.potDistributionEnabled = source.potDistributionEnabled;
+    config.savingsChallengeEnabled = source.savingsChallengeEnabled;
     config.rateMaps =
       source.rateMaps?.map((rateMap) => {
         const entity = new RateMap();
@@ -1517,6 +1518,8 @@ export class TontineService {
       config.reminderDaysBefore = updateConfigDto.reminderDaysBefore;
     if (updateConfigDto.potDistributionEnabled != null)
       config.potDistributionEnabled = updateConfigDto.potDistributionEnabled;
+    if (updateConfigDto.savingsChallengeEnabled != null)
+      config.savingsChallengeEnabled = updateConfigDto.savingsChallengeEnabled;
     this.assertFundConfig(config);
 
     // L'application ne reçoit pas les taux enregistrés : sa liste ne contient

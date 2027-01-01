@@ -15,6 +15,9 @@ import { PotDistribution } from '../tontine/entities/pot-distribution.entity';
 import { RapportMeeting } from '../tontine/entities/rapport-meeting.entity';
 import { RateMap } from '../tontine/entities/rate-map.entity';
 import { Sanction } from '../tontine/entities/sanction.entity';
+import { SavingsChallenge } from '../tontine/entities/savings-challenge.entity';
+import { SavingsChallengeParticipant } from '../tontine/entities/savings-challenge-participant.entity';
+import { SavingsChallengeStep } from '../tontine/entities/savings-challenge-step.entity';
 import { Tontine } from '../tontine/entities/tontine.entity';
 
 loadEnv({ quiet: true });
@@ -36,6 +39,9 @@ const entities = [
   PartOrder,
   PotDistribution,
   RateMap,
+  SavingsChallenge,
+  SavingsChallengeParticipant,
+  SavingsChallengeStep,
 ];
 
 export default new DataSource({

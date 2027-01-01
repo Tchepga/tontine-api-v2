@@ -54,6 +54,10 @@ export class ConfigTontine {
   @Column({ default: false })
   potDistributionEnabled: boolean;
 
+  /** Défis d'épargne du groupe. À activer par chaque tontine. */
+  @Column({ default: false })
+  savingsChallengeEnabled: boolean;
+
   @OneToMany(() => RateMap, (rateMap) => rateMap.configTontine, {
     cascade: true,
   })
