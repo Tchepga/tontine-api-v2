@@ -48,8 +48,9 @@ describe('Fonds sur MySQL', () => {
     );
     if (Number(tables) > 0) throw new Error('La base de test doit être vide.');
 
-    // Base d'avant le fonds et la remise du pot.
+    // Base d'avant le fonds, la remise du pot et la désactivation.
     await db.runMigrations();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
 
@@ -312,8 +313,44 @@ describe('Fonds sur MySQL', () => {
     });
   });
 
+  it('désactiver une tontine la masque sans rien effacer', async () => {
+    await rows(
+      "INSERT INTO member_role (userUsername, tontineId, role) VALUES ('awa', 1, 'PRESIDENT')",
+    );
+    const count = async () =>
+      (
+        await rows(`SELECT
+          (SELECT COUNT(*) FROM deposit) AS deposits,
+          (SELECT COUNT(*) FROM pot_distribution) AS pots,
+          (SELECT COUNT(*) FROM member_role WHERE tontineId = 1) AS roles,
+          (SELECT COUNT(*) FROM tontine_members_member WHERE tontineId = 1) AS members`)
+      )[0];
+    const before = [await cash(), await oldColumns(), await count()];
+    const member = { id: 1 } as never;
+    expect(await service.findTontineByMember(member)).toHaveLength(1);
+    expect(await service.getMemberRoles('awa', 1)).toHaveLength(1);
+
+    expect(await service.deactivate(1, 'awa')).toEqual({ success: true });
+
+    expect([await cash(), await oldColumns(), await count()]).toEqual(before);
+    const [saved] = await rows(
+      'SELECT isActive, deactivatedAt, deactivatedById FROM tontine WHERE id = 1',
+    );
+    expect(saved).toEqual({
+      isActive: 0,
+      deactivatedAt: expect.any(Date),
+      deactivatedById: 1,
+    });
+    expect(await service.findTontineByMember(member)).toEqual([]);
+    expect(await service.getMemberRoles('awa', 1)).toEqual([]);
+    expect(await service.findOne(1)).toBeNull();
+    await expect(service.getDeposits(1, 'awa')).rejects.toThrow('not found');
+    await expect(service.deactivate(1, 'awa')).rejects.toThrow('not found');
+  });
+
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     expect([await cash(), await oldColumns()]).toEqual(before);

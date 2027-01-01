@@ -200,10 +200,11 @@ export class TontineController {
     );
   }
 
+  /** Désactive la tontine : aucune ligne n'est effacée en base. */
   @Delete(':id')
-  @Roles(Role.PRESIDENT)
-  remove(@Param('id') id: string) {
-    return this.tontineService.remove(+id);
+  @Roles(Role.PRESIDENT, Role.SECRETARY)
+  deactivate(@Param('id') id: string, @Req() req: any) {
+    return this.tontineService.deactivate(+id, req.user.username);
   }
 
   @Get(':id/rapport')
