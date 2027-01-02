@@ -153,7 +153,7 @@ describe('rapport de clôture', () => {
       }
       expect(report.notes[0]).toMatch(/^\* Remis avant/);
       // Le report de 2025 n'est pas un versement de l'année.
-      expect(report.members.rows[0][1]).toBe('14 400,00 €');
+      expect(report.members.rows[0][2]).toBe('14 400,00 €');
       expect(report.facts[0]).toEqual(['Premier versement', '01/01/2026']);
     },
   );
@@ -249,12 +249,117 @@ describe('rapport de clôture', () => {
     });
     expect(report.members.rows).toContainEqual([
       'Awa',
+      '5 ans',
       '1 000,00 €',
       '400,00 €',
       '50,00 €',
       '450,00 €',
     ]);
     expect(closureReportText(report)).not.toMatch(/perte|gain|ajustement/i);
+  });
+
+  it('additionne départ, versements et pots reçus, avec un total', () => {
+    const base = input();
+    const report = buildClosureReport({
+      ...base,
+      correctedAt: new Date('2027-01-03T10:00:00Z'),
+      snapshot: {
+        ...base.snapshot,
+        memberShares: [
+          share(1, 'Awa', {
+            capital: 150,
+            seniorityYears: 5,
+            gainAmount: 0,
+            shareAmount: 1100,
+          }),
+          share(2, 'Cléa', {
+            capital: 0,
+            seniorityYears: 1,
+            gainAmount: 0,
+            shareAmount: -200,
+          }),
+        ],
+      },
+    });
+    expect(report.members.rows[0]).toEqual([
+      'Awa',
+      '5 ans',
+      '100,00 €',
+      '1 000,00 €',
+      '0,00 €',
+      '1 100,00 €',
+    ]);
+    expect(report.members.total).toEqual([
+      'Total',
+      '',
+      '100,00 €',
+      '2 000,00 €',
+      '-1 200,00 €',
+      '900,00 €',
+    ]);
+    expect(closureReportText(report)).toContain('Total\n• Au départ');
+
+    const order = (id: number, month: string) =>
+      ({ member: { id }, period: new Date(`2026-${month}-01`) }) as never;
+    const { members } = buildClosureReport({
+      ...base,
+      snapshot: {
+        ...base.snapshot,
+        memberShares: [
+          share(1, 'Awa', { capital: 450, seniorityYears: 5, gainAmount: 0 }),
+          share(2, 'Cléa', { capital: 450, seniorityYears: 1, gainAmount: 0 }),
+        ],
+      },
+      partOrders: [order(1, '01'), order(2, '02'), order(1, '03')],
+    });
+    expect(members.header[1]).toBe('Parts');
+    expect(members.rows.map((row) => row.slice(0, 3))).toEqual([
+      ['Awa', '2', '5 ans'],
+      ['Cléa', '1', '1 an'],
+    ]);
+    // Un seul tableau : le mois du pot est dans la ligne du membre.
+    expect(report.pots.rows).toEqual([]);
+    expect(closureReportText(report)).toContain('-1 200,00 € (janv.)');
+    expect(report.facts).toContainEqual(['Rapport corrigé le', '03/01/2027']);
+  });
+
+  it("partage ce qui reste du départ quand il n'est à personne", () => {
+    const base = input();
+    const data = {
+      ...base,
+      history: { total: 400, withdrawals: [{ name: 'Dia', amount: 300 }] },
+      deposits: [deposit(1, 1000, { fundAmount: 50 }), deposit(2, 1000)],
+      snapshot: {
+        ...base.snapshot,
+        memberShares: [
+          share(1, 'Awa', {
+            capital: 90,
+            seniorityYears: 5,
+            gainAmount: 50,
+            shareAmount: 1090,
+          }),
+          share(2, 'Cléa', {
+            capital: 0,
+            seniorityYears: 1,
+            gainAmount: 10,
+            shareAmount: -190,
+          }),
+        ],
+      },
+    };
+    const report = buildClosureReport(data);
+    const byOpening = buildClosureReport({ ...data, sharedByOpening: true });
+    expect(byOpening.members.header).not.toContain('Ancienneté');
+    expect(byOpening.notes.join()).toContain(
+      'Le reste de la caisse est partagé selon ce que chacun avait au départ.',
+    );
+    expect(report.members.header).toContain('Reste partagé');
+    expect(report.members.header).toContain('Ancienneté');
+    expect(report.members.total).toContain('60,00 €');
+    expect(report.notes.join()).toContain(
+      'sur les 100,00 € du départ, 40,00 € appartiennent aux membres. Les 60,00 € restants',
+    );
+    expect(closureReportText(report)).not.toMatch(/perte|gain/i);
   });
 
   it('produit un PDF, même vide ou sur plusieurs pages', async () => {
