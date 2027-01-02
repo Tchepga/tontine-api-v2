@@ -201,8 +201,60 @@ describe('rapport de clôture', () => {
     });
     expect(report.members.header).toContain('Part des pertes');
     expect(report.notes).toContain('Perte totale à partager : 60,00 €.');
+    expect(report.notes.join()).toContain(
+      "l'argent des membres fait 960,00 € au total, mais la caisse ne contient que 900,00 €. Les 60,00 € manquants",
+    );
     expect(closureReportText(report)).toContain('• Perte : -50,00 €');
     expect(report.balance[0][0]).toContain("hors de l'app");
+  });
+
+  it("parle d'ajustement, pas de perte, si l'écart date d'avant le départ", () => {
+    const base = input();
+    const build = (gainAmount: number, capital: number) =>
+      buildClosureReport({
+        ...base,
+        history: { total: 400, withdrawals: [{ name: 'Dia', amount: 300 }] },
+        snapshot: {
+          ...base.snapshot,
+          memberShares: [
+            // Départ 100 pour 160 aux membres, puis 50 de fonds.
+            share(1, 'Awa', { capital: 110, seniorityYears: 5, gainAmount }),
+            share(2, 'Cléa', { capital, seniorityYears: 1, gainAmount: -10 }),
+          ],
+        },
+      });
+    const report = build(-50, 100);
+    const text = closureReportText(report);
+    expect(text).not.toMatch(/perte/i);
+    expect(text).toContain('• Ajustement : -50,00 €');
+    expect(text).toContain(
+      "Ajustement des retraits d'avant le départ : -60,00 €. Après ces retraits, il restait 100,00 € en caisse, pour 160,00 € appartenant aux membres.",
+    );
+    // Une perte survenue après le départ reste une perte.
+    expect(closureReportText(build(-70, 100))).toContain('• Perte : -70,00 €');
+  });
+
+  it("montre le départ et le fonds quand il n'y a rien à partager", () => {
+    const base = input();
+    const report = buildClosureReport({
+      ...base,
+      snapshot: {
+        ...base.snapshot,
+        memberShares: [
+          // -0 : reste d'une soustraction décimale.
+          share(1, 'Awa', { capital: 450, seniorityYears: 5, gainAmount: -0 }),
+          share(2, 'Cléa', { capital: 450, seniorityYears: 1, gainAmount: 0 }),
+        ],
+      },
+    });
+    expect(report.members.rows).toContainEqual([
+      'Awa',
+      '1 000,00 €',
+      '400,00 €',
+      '50,00 €',
+      '450,00 €',
+    ]);
+    expect(closureReportText(report)).not.toMatch(/perte|gain|ajustement/i);
   });
 
   it('produit un PDF, même vide ou sur plusieurs pages', async () => {

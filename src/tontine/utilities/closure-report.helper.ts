@@ -236,6 +236,28 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
   );
   const gains = sum(shares.map((share) => share.gainAmount ?? 0));
   const isLoss = gains < 0;
+  const capital = sum(shares.map((share) => share.capital ?? 0));
+  // Argent des membres au départ : le fonds est venu après.
+  const isMember = (d: Deposit) =>
+    shares.some((share) => share.memberId === d.author?.id);
+  const startCapital = roundToCents(
+    capital - sum(approved.filter(isMember).map((d) => fundOf(d))),
+  );
+  const fundBy = (share: MemberClosureShare) =>
+    sum(
+      approved
+        .filter((d) => d.author?.id === share.memberId)
+        .map((d) => fundOf(d)),
+    );
+  // Tout l'écart date d'avant le départ : rien n'a été gagné ni perdu depuis.
+  const isAdjustment =
+    !!input.history && roundToCents(noted - startCapital) === gains;
+  const shareLabel = isAdjustment
+    ? "Part de l'ajustement"
+    : isLoss
+      ? 'Part des pertes'
+      : 'Part des gains';
+  const gainLabel = isAdjustment ? 'Ajustement' : isLoss ? 'Perte' : 'Gain';
   // Les soldes reportés sont déjà dans le solde de départ.
   const paidBy = (share: MemberClosureShare) =>
     sum(
@@ -245,36 +267,49 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     );
   const percent = (share: MemberClosureShare) =>
     `${formatNumber(share.sharePercent, 2)} %`;
-  const members = bySeniority
+  const nothingToShare =
+    bySeniority && shares.every((share) => !share.gainAmount);
+  const members = nothingToShare
     ? {
-        header: [
-          'Membre',
-          'Versé',
-          'Son argent',
-          'Années',
-          isLoss ? 'Part des pertes' : 'Part des gains',
-          isLoss ? 'Perte' : 'Gain',
-          'Lui revient',
-        ],
+        header: ['Membre', 'Versé', 'Au départ', 'Fonds versé', 'Lui revient'],
         rows: shares.map((share) => [
           fullName(share, share.memberId),
           amount(paidBy(share)),
-          amount(share.capital ?? 0),
-          String(share.seniorityYears ?? 1),
-          percent(share),
-          amount(share.gainAmount ?? 0),
+          amount(roundToCents((share.capital ?? 0) - fundBy(share))),
+          amount(fundBy(share)),
           amount(share.shareAmount),
         ]),
       }
-    : {
-        header: ['Membre', 'Versé', 'Part', 'Lui revient'],
-        rows: shares.map((share) => [
-          fullName(share, share.memberId),
-          amount(paidBy(share)),
-          percent(share),
-          amount(share.shareAmount),
-        ]),
-      };
+    : bySeniority
+      ? {
+          header: [
+            'Membre',
+            'Versé',
+            'Son argent',
+            'Années',
+            shareLabel,
+            gainLabel,
+            'Lui revient',
+          ],
+          rows: shares.map((share) => [
+            fullName(share, share.memberId),
+            amount(paidBy(share)),
+            amount(share.capital ?? 0),
+            String(share.seniorityYears ?? 1),
+            percent(share),
+            amount(share.gainAmount ?? 0),
+            amount(share.shareAmount),
+          ]),
+        }
+      : {
+          header: ['Membre', 'Versé', 'Part', 'Lui revient'],
+          rows: shares.map((share) => [
+            fullName(share, share.memberId),
+            amount(paidBy(share)),
+            percent(share),
+            amount(share.shareAmount),
+          ]),
+        };
 
   const notes: string[] = [];
   if (noted !== opening) {
@@ -297,15 +332,39 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     );
   }
   if (bySeniority && gains) {
+    const gap = amount(Math.abs(gains));
+    if (isAdjustment) {
+      notes.push(
+        `Ajustement des retraits d'avant le départ : ${amount(gains)}. Après ces retraits, il restait ${amount(noted)} en caisse, pour ${amount(startCapital)} appartenant aux membres. Cet écart est réparti entre eux.`,
+      );
+    } else {
+      // L'app connaît l'écart, pas sa raison : ne pas l'inventer.
+      notes.push(
+        `${isLoss ? 'Perte totale à partager' : 'Gain total à partager'} : ${gap}.`,
+        isLoss
+          ? `D'où vient la perte : l'argent des membres fait ${amount(capital)} au total, mais la caisse ne contient que ${amount(final)}. Les ${gap} manquants ont quitté la caisse sans être retirés de l'argent d'un membre, par exemple quand une personne partie a repris plus que ce qui lui revenait.`
+          : `D'où vient le gain : l'argent des membres fait ${amount(capital)} au total, et la caisse contient ${amount(final)}. Les ${gap} en plus n'appartiennent à personne en particulier, par exemple des sanctions ou des intérêts.`,
+      );
+    }
+  }
+  if (nothingToShare) {
     notes.push(
-      `${isLoss ? 'Perte totale à partager' : 'Gain total à partager'} : ${amount(Math.abs(gains))}.`,
+      "Chacun récupère son argent : ce qu'il avait au départ, plus le fonds qu'il a versé.",
+    );
+  } else if (bySeniority) {
+    const part = isAdjustment
+      ? "corrigé de sa part de l'ajustement"
+      : isLoss
+        ? 'moins sa part des pertes'
+        : 'plus sa part des gains';
+    notes.push(
+      `Chacun récupère son argent, ${part}. Cette part dépend de son argent multiplié par ses années d'ancienneté.`,
+    );
+  } else {
+    notes.push(
+      `Le solde est partagé selon ce que chacun a versé${carryOver ? ', soldes reportés compris' : ''}.`,
     );
   }
-  notes.push(
-    bySeniority
-      ? `Chacun récupère son argent, ${isLoss ? 'moins sa part des pertes' : 'plus sa part des gains'}. Cette part dépend de son argent multiplié par ses années d'ancienneté.`
-      : `Le solde est partagé selon ce que chacun a versé${carryOver ? ', soldes reportés compris' : ''}.`,
-  );
 
   return {
     title: 'Rapport de clôture',
