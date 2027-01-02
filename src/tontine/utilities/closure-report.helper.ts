@@ -78,7 +78,7 @@ const fullName = (
   [person?.firstname, person?.lastname].filter(Boolean).join(' ').trim() ||
   (id ? `Membre ${id}` : 'Membre');
 
-/** « Retrait de Kat », « Retrait d'Albert ». */
+/** « Retrait de Dia », « Retrait d’Éli ». */
 const withdrawalLabel = (name: string) =>
   `Retrait ${/^[aeiouyàâéèêëîïôöûü]/i.test(name) ? "d'" : 'de '}${name}`;
 
