@@ -236,6 +236,22 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
   );
   const gains = sum(shares.map((share) => share.gainAmount ?? 0));
   const isLoss = gains < 0;
+  const capital = sum(shares.map((share) => share.capital ?? 0));
+  // Argent des membres au départ : le fonds est venu après.
+  const isMember = (d: Deposit) =>
+    shares.some((share) => share.memberId === d.author?.id);
+  const startCapital = roundToCents(
+    capital - sum(approved.filter(isMember).map((d) => fundOf(d))),
+  );
+  // Tout l'écart date d'avant le départ : rien n'a été gagné ni perdu depuis.
+  const isAdjustment =
+    !!input.history && roundToCents(noted - startCapital) === gains;
+  const shareLabel = isAdjustment
+    ? "Part de l'ajustement"
+    : isLoss
+      ? 'Part des pertes'
+      : 'Part des gains';
+  const gainLabel = isAdjustment ? 'Ajustement' : isLoss ? 'Perte' : 'Gain';
   // Les soldes reportés sont déjà dans le solde de départ.
   const paidBy = (share: MemberClosureShare) =>
     sum(
@@ -252,8 +268,8 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
           'Versé',
           'Son argent',
           'Années',
-          isLoss ? 'Part des pertes' : 'Part des gains',
-          isLoss ? 'Perte' : 'Gain',
+          shareLabel,
+          gainLabel,
           'Lui revient',
         ],
         rows: shares.map((share) => [
@@ -297,21 +313,35 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     );
   }
   if (bySeniority && gains) {
-    const capital = sum(shares.map((share) => share.capital ?? 0));
     const gap = amount(Math.abs(gains));
-    notes.push(
-      `${isLoss ? 'Perte totale à partager' : 'Gain total à partager'} : ${gap}.`,
+    if (isAdjustment) {
+      notes.push(
+        `Ajustement des retraits d'avant le départ : ${amount(gains)}. Après ces retraits, il restait ${amount(noted)} en caisse, pour ${amount(startCapital)} appartenant aux membres. Cet écart est réparti entre eux.`,
+      );
+    } else {
       // L'app connaît l'écart, pas sa raison : ne pas l'inventer.
-      isLoss
-        ? `D'où vient la perte : l'argent des membres fait ${amount(capital)} au total, mais la caisse ne contient que ${amount(final)}. Les ${gap} manquants ont quitté la caisse sans être retirés de l'argent d'un membre, par exemple quand une personne partie a repris plus que ce qui lui revenait.`
-        : `D'où vient le gain : l'argent des membres fait ${amount(capital)} au total, et la caisse contient ${amount(final)}. Les ${gap} en plus n'appartiennent à personne en particulier, par exemple des sanctions ou des intérêts.`,
+      notes.push(
+        `${isLoss ? 'Perte totale à partager' : 'Gain total à partager'} : ${gap}.`,
+        isLoss
+          ? `D'où vient la perte : l'argent des membres fait ${amount(capital)} au total, mais la caisse ne contient que ${amount(final)}. Les ${gap} manquants ont quitté la caisse sans être retirés de l'argent d'un membre, par exemple quand une personne partie a repris plus que ce qui lui revenait.`
+          : `D'où vient le gain : l'argent des membres fait ${amount(capital)} au total, et la caisse contient ${amount(final)}. Les ${gap} en plus n'appartiennent à personne en particulier, par exemple des sanctions ou des intérêts.`,
+      );
+    }
+  }
+  if (bySeniority) {
+    const part = isAdjustment
+      ? "corrigé de sa part de l'ajustement"
+      : isLoss
+        ? 'moins sa part des pertes'
+        : 'plus sa part des gains';
+    notes.push(
+      `Chacun récupère son argent${gains ? `, ${part}. Cette part dépend de son argent multiplié par ses années d'ancienneté` : ''}.`,
+    );
+  } else {
+    notes.push(
+      `Le solde est partagé selon ce que chacun a versé${carryOver ? ', soldes reportés compris' : ''}.`,
     );
   }
-  notes.push(
-    bySeniority
-      ? `Chacun récupère son argent, ${isLoss ? 'moins sa part des pertes' : 'plus sa part des gains'}. Cette part dépend de son argent multiplié par ses années d'ancienneté.`
-      : `Le solde est partagé selon ce que chacun a versé${carryOver ? ', soldes reportés compris' : ''}.`,
-  );
 
   return {
     title: 'Rapport de clôture',

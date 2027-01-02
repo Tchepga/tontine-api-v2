@@ -208,6 +208,32 @@ describe('rapport de clôture', () => {
     expect(report.balance[0][0]).toContain("hors de l'app");
   });
 
+  it("parle d'ajustement, pas de perte, si l'écart date d'avant le départ", () => {
+    const base = input();
+    const build = (gainAmount: number, capital: number) =>
+      buildClosureReport({
+        ...base,
+        history: { total: 400, withdrawals: [{ name: 'Dia', amount: 300 }] },
+        snapshot: {
+          ...base.snapshot,
+          memberShares: [
+            // Départ 100 pour 160 aux membres, puis 50 de fonds.
+            share(1, 'Awa', { capital: 110, seniorityYears: 5, gainAmount }),
+            share(2, 'Cléa', { capital, seniorityYears: 1, gainAmount: -10 }),
+          ],
+        },
+      });
+    const report = build(-50, 100);
+    const text = closureReportText(report);
+    expect(text).not.toMatch(/perte/i);
+    expect(text).toContain('• Ajustement : -50,00 €');
+    expect(text).toContain(
+      "Ajustement des retraits d'avant le départ : -60,00 €. Après ces retraits, il restait 100,00 € en caisse, pour 160,00 € appartenant aux membres.",
+    );
+    // Une perte survenue après le départ reste une perte.
+    expect(closureReportText(build(-70, 100))).toContain('• Perte : -70,00 €');
+  });
+
   it('produit un PDF, même vide ou sur plusieurs pages', async () => {
     const base = input();
     const empty = { ...base.snapshot, memberShares: [] };
