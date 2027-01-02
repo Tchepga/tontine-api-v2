@@ -4,6 +4,7 @@ import dataSourceFile from 'src/database/data-source';
 import { TontineFund1798408800000 } from 'src/database/migrations/1798408800000-TontineFund';
 import { RepairPotDistribution1798826400000 } from 'src/database/migrations/1798826400000-RepairPotDistribution';
 import { MemberReport1798830000000 } from 'src/database/migrations/1798830000000-MemberReport';
+import { SavingsChallenge1798844400000 } from 'src/database/migrations/1798844400000-SavingsChallenge';
 import { MailService } from 'src/mail/mail.service';
 import { EventService } from 'src/event/event.service';
 import { MemberService } from 'src/member/member.service';
@@ -13,6 +14,7 @@ import { MemberReportService } from 'src/tontine/member-report.service';
 import { ReportReason } from 'src/tontine/enum/report-reason';
 import { StatusDeposit } from 'src/tontine/enum/status-deposit';
 import { Tontine } from 'src/tontine/entities/tontine.entity';
+import { SavingsChallengeService } from 'src/tontine/savings-challenge.service';
 import { TontineService } from 'src/tontine/tontine.service';
 
 /**
@@ -142,6 +144,7 @@ describe('Fonds sur MySQL', () => {
       reminderMissingDepositsEnabled: true,
       reminderDaysBefore: 3,
       potDistributionEnabled: false,
+      savingsChallengeEnabled: false,
     });
   });
 
@@ -727,6 +730,131 @@ describe('Fonds sur MySQL', () => {
       ]);
       await rows('INSERT INTO member_report SELECT * FROM copie');
       expect((await reports.findAll(1)).items).toHaveLength(1);
+    });
+  });
+
+  describe("défi d'épargne", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const daysAgo = (days: number) =>
+      new Date(Date.now() - days * DAY).toISOString().slice(0, 10);
+    let challenges: SavingsChallengeService;
+    let id: number;
+    let before: unknown[];
+    const create = (values = {}) =>
+      challenges.create(
+        1,
+        {
+          title: ' Défi de Noël ',
+          firstAmount: 500,
+          increment: 500,
+          stepCount: 10,
+          rhythm: 'WEEKLY',
+          startDate: daysAgo(8),
+          ...values,
+        },
+        'awa',
+      );
+
+    beforeAll(async () => {
+      challenges = new SavingsChallengeService(db, service);
+      before = [await cash(), await oldColumns()];
+    });
+
+    it('est refusé tant que la tontine ne l’a pas activé', async () => {
+      await expect(create()).rejects.toThrow('pas activés');
+      await service.updateConfig(1, { savingsChallengeEnabled: true } as never);
+    });
+
+    it('un seul défi en cours, même avec deux créations simultanées', async () => {
+      const results = await Promise.allSettled([create(), create()]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const list = await challenges.findAll(1, 'clea');
+      expect(list).toEqual([
+        {
+          id: expect.any(Number),
+          title: 'Défi de Noël',
+          firstAmount: 500,
+          increment: 500,
+          stepCount: 10,
+          rhythm: 'WEEKLY',
+          startDate: daysAgo(8),
+          currency: 'EUR',
+          stoppedAt: null,
+          participants: [],
+        },
+      ]);
+      id = list[0].id;
+    });
+
+    it('chacun coche pour soi et voit l’avancée de tous', async () => {
+      const tick = (step: number, done: boolean, name: string) =>
+        challenges.setStep(1, id, step, done, name);
+      await expect(tick(1, true, 'awa')).rejects.toThrow('ne participez pas');
+      await Promise.all([
+        challenges.join(1, id, 'awa'),
+        challenges.join(1, id, 'awa'),
+      ]);
+      await challenges.join(1, id, 'clea');
+      await Promise.all([tick(2, true, 'awa'), tick(2, true, 'awa')]);
+      await tick(1, true, 'awa');
+      await tick(1, true, 'clea');
+      await tick(1, false, 'clea');
+      await expect(tick(4, true, 'awa')).rejects.toThrow('pas encore');
+      await expect(tick(0, true, 'awa')).rejects.toThrow("n'existe pas");
+      await expect(tick(11, true, 'awa')).rejects.toThrow("n'existe pas");
+      const [{ participants }] = await challenges.findAll(1, 'clea');
+      expect(participants).toEqual([
+        { member: { id: 1, firstname: 'Awa', lastname: 'A' }, steps: [1, 2] },
+        { member: { id: 2, firstname: 'Clea', lastname: 'C' }, steps: [] },
+      ]);
+    });
+
+    it('ni un étranger ni une autre tontine n’y accède', async () => {
+      await expect(challenges.findAll(1, 'sam')).rejects.toThrow('pas membre');
+      await expect(challenges.join(1, id, 'sam')).rejects.toThrow('pas membre');
+      await expect(challenges.join(1, id + 1, 'awa')).rejects.toThrow(
+        'introuvable',
+      );
+    });
+
+    it('quitter efface ses étapes, arrêter garde celles du groupe', async () => {
+      await challenges.setStep(1, id, 1, true, 'clea');
+      await challenges.leave(1, id, 'clea');
+      expect(
+        await rows('SELECT step FROM savings_challenge_step'),
+      ).toHaveLength(2);
+      const [stopped] = await challenges.stop(1, id, 'awa');
+      expect(stopped.stoppedAt).toBeInstanceOf(Date);
+      expect(stopped.participants).toHaveLength(1);
+      await expect(challenges.setStep(1, id, 1, false, 'awa')).rejects.toThrow(
+        'arrêté',
+      );
+    });
+
+    it('un défi terminé ou arrêté laisse la place au suivant', async () => {
+      await create({ startDate: daysAgo(30), stepCount: 2 });
+      expect(await create({ startDate: daysAgo(0) })).toHaveLength(3);
+      await expect(create()).rejects.toThrow('déjà en cours');
+    });
+
+    it('ne touche ni au solde ni aux versements', async () => {
+      await service['recalculateCashflow'](1);
+      expect([await cash(), await oldColumns()]).toEqual(before);
+    });
+
+    it('migration relançable, qui met de côté une ancienne table', async () => {
+      const runner = db.createQueryRunner();
+      const migration = new SavingsChallenge1798844400000();
+      await migration.up(runner);
+      expect(await challenges.findAll(1, 'awa')).toHaveLength(3);
+      await rows('DROP TABLE savings_challenge_step');
+      await rows('CREATE TABLE savings_challenge_step (id int)');
+      await migration.up(runner);
+      await runner.release();
+      expect(await rows('SELECT * FROM savings_challenge_step_ancien')).toEqual(
+        [],
+      );
+      expect(await challenges.findAll(1, 'awa')).toHaveLength(3);
     });
   });
 
