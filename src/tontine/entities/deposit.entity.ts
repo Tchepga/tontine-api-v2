@@ -1,10 +1,11 @@
 import { Member } from 'src/member/entities/member.entity';
+import { RemovableEntity } from 'src/shared/utilities/removable.entity';
 import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
 import { StatusDeposit } from '../enum/status-deposit';
 import { CashFlow } from './cashflow.entity';
 
 @Entity()
-export class Deposit {
+export class Deposit extends RemovableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 

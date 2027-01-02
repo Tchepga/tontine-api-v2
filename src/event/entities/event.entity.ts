@@ -8,10 +8,11 @@ import {
 } from 'typeorm';
 import { EventType } from '../enum/event-type';
 import { Member } from 'src/member/entities/member.entity';
+import { RemovableEntity } from 'src/shared/utilities/removable.entity';
 import { Tontine } from 'src/tontine/entities/tontine.entity';
 
 @Entity()
-export class Event {
+export class Event extends RemovableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 

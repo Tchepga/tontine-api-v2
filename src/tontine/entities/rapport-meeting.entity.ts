@@ -1,9 +1,10 @@
 import { Member } from 'src/member/entities/member.entity';
+import { RemovableEntity } from 'src/shared/utilities/removable.entity';
 import { PrimaryGeneratedColumn, Column, ManyToOne, Entity } from 'typeorm';
 import { Tontine } from './tontine.entity';
 
 @Entity()
-export class RapportMeeting {
+export class RapportMeeting extends RemovableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 
