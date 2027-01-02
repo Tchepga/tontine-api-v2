@@ -193,13 +193,5 @@ describe('Sanctions', () => {
       expect(insert?.sql).toContain('(`sanctionId`, `memberId`)');
       expect(insert?.params).toEqual([7, 5]);
     });
-
-    it('supprime la sanction sans erreur', async () => {
-      const repository = ds.getRepository(Sanction);
-      await repository.remove(repository.create({ id: 7, type: 'WARNING' }));
-      expect(
-        queries.some(({ sql }) => sql.startsWith('DELETE FROM `sanction`')),
-      ).toBe(true);
-    });
   });
 });

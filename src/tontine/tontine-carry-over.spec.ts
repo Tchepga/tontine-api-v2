@@ -53,8 +53,8 @@ describe('Solde reporté après redémarrage', () => {
             }
             return deposit;
           },
-          remove: async (deposit) => {
-            deposits = deposits.filter((d) => d !== deposit);
+          update: async (id: number) => {
+            deposits = deposits.filter((d) => d.id !== id);
           },
         },
       ],

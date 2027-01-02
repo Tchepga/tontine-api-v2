@@ -1,4 +1,5 @@
 import { Member } from 'src/member/entities/member.entity';
+import { RemovableEntity } from 'src/shared/utilities/removable.entity';
 import {
   Column,
   Entity,
@@ -10,7 +11,7 @@ import {
 import { Tontine } from './tontine.entity';
 
 @Entity()
-export class Sanction {
+export class Sanction extends RemovableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 

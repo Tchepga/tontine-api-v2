@@ -51,8 +51,8 @@ describe('Fonds configurable', () => {
             }
             return deposit;
           },
-          remove: async (deposit: Deposit) => {
-            deposits = deposits.filter((d) => d !== deposit);
+          update: async (id: number) => {
+            deposits = deposits.filter((d) => d.id !== id);
           },
         },
       ],

@@ -100,8 +100,8 @@ describe('Versements', () => {
         find: async () => deposits,
         findOne: async ({ where }) => deposits.find((d) => d.id === where.id),
         save: async (deposit) => deposit,
-        remove: async (deposit) => {
-          deposits = deposits.filter((d) => d !== deposit);
+        update: async (id: number) => {
+          deposits = deposits.filter((d) => d.id !== id);
         },
       };
       const cashflowRepository = {

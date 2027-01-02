@@ -12,6 +12,7 @@ import { User } from 'src/authentification/entities/user.entity';
 import { Member } from 'src/member/entities/member.entity';
 import { MemberService } from 'src/member/member.service';
 import { ErrorCode } from 'src/shared/utilities/error-code';
+import { removedBy } from 'src/shared/utilities/removable.entity';
 import { DataSource, EntityManager, Not } from 'typeorm';
 import { CreateDepositDto } from './dto/create-deposit.dto';
 import {
@@ -918,7 +919,7 @@ export class TontineService {
     username: string,
   ) {
     await this.assertTontineWritable(tontineId);
-    await this.assertIsMemberOfTontine(tontineId, username);
+    const tontine = await this.assertIsMemberOfTontine(tontineId, username);
 
     const rapportMeeting = await this.dataSource
       .getRepository(RapportMeeting)
@@ -927,7 +928,10 @@ export class TontineService {
       throw new HttpException('Rapport not found', 404);
     }
 
-    return this.dataSource.getRepository(RapportMeeting).remove(rapportMeeting);
+    await this.dataSource
+      .getRepository(RapportMeeting)
+      .update(rapportId, removedBy(this.memberIdOf(tontine, username)));
+    return { id: rapportId };
   }
 
   async getRapport(tontineId: number, rapportId: number, username: string) {
@@ -1014,7 +1018,7 @@ export class TontineService {
     });
   }
 
-  async removeSanction(id: number, sanctionId: number) {
+  async removeSanction(id: number, sanctionId: number, username: string) {
     await this.assertTontineWritable(id);
     const tontine = await this.findOne(id);
     if (!tontine) {
@@ -1028,7 +1032,14 @@ export class TontineService {
       throw new NotFoundException('Sanction not found');
     }
 
-    return this.dataSource.getRepository(Sanction).remove(sanction);
+    await this.dataSource
+      .getRepository(Sanction)
+      .update(sanctionId, removedBy(this.memberIdOf(tontine, username)));
+    return { id: sanctionId };
+  }
+
+  private memberIdOf(tontine: Tontine, username: string): number | undefined {
+    return tontine.members.find((m) => m.user?.username === username)?.id;
   }
 
   private getTontineQueryBuilder() {
@@ -1320,14 +1331,13 @@ export class TontineService {
       if (!deposit) {
         throw new NotFoundException('Deposit not found');
       }
-      // `remove` efface l'identifiant de l'entité.
-      const { id, author, creationDate } = deposit;
-      await manager.getRepository(Deposit).remove(deposit);
+      const { author, creationDate } = deposit;
+      await manager.getRepository(Deposit).update(depositId, removedBy(member.id));
       await this.redistributeFund(manager, tontine, deposit, author?.id, [
         creationDate,
       ]);
       await this.recalculateCashflow(tontine.cashFlow.id, manager);
-      return { id, authorId: author?.id ?? member.id };
+      return { id: depositId, authorId: author?.id ?? member.id };
     });
 
     this.notificationService.create({
@@ -1482,7 +1492,10 @@ export class TontineService {
       if (!distribution) {
         throw new NotFoundException('Remise introuvable.');
       }
-      await repository.remove(distribution);
+      await repository.update(
+        distributionId,
+        removedBy(this.memberIdOf(tontine, user.username)),
+      );
       await this.recalculateCashflow(tontine.cashFlow.id, manager);
     });
     this.notifyDistribution(

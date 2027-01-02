@@ -3,6 +3,7 @@ import { CreateEventDto } from './dto/create-event.dto';
 import { UpdateEventDto } from './dto/update-event.dto';
 import { Event } from './entities/event.entity';
 import { DataSource } from 'typeorm';
+import { removedBy } from 'src/shared/utilities/removable.entity';
 import { Member } from 'src/member/entities/member.entity';
 import { Tontine } from 'src/tontine/entities/tontine.entity';
 import { User } from 'src/authentification/entities/user.entity';
@@ -183,7 +184,11 @@ export class EventService {
     if (!isOwnerOfEvent) {
       throw new BadRequestException('You are not the owner of this event');
     }
-    return this.dataSource.getRepository(Event).delete(id);
+    // Seul l'auteur arrive jusqu'ici.
+    await this.dataSource
+      .getRepository(Event)
+      .update(id, removedBy(event.author.id));
+    return { id };
   }
 
   async addParticipant(eventId: number, memberId: number, username: string) {
