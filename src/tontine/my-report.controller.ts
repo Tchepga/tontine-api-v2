@@ -41,4 +41,18 @@ export class MyReportController {
       req.user.username,
     );
   }
+
+  @Post(':reportId/appeal')
+  @HttpCode(200)
+  appeal(
+    @Param('reportId') reportId: string,
+    @Body() dto: ContestReportDto,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.appeal(
+      +reportId,
+      dto.message,
+      req.user.username,
+    );
+  }
 }

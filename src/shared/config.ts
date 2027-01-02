@@ -43,6 +43,7 @@ const prodEnvironment = {
   mailConfig: {
     apiKey: process.env.RESEND_API_KEY || '',
     fromEmail: process.env.RESEND_FROM_EMAIL || '',
+    supportEmail: process.env.SUPPORT_EMAIL || 'ptchepga@gmail.com',
     enabled: !!(process.env.RESEND_API_KEY && process.env.RESEND_FROM_EMAIL),
   },
 };

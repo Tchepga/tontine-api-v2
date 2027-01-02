@@ -23,6 +23,7 @@ export const environment = {
   mailConfig: {
     apiKey: '',
     fromEmail: '',
+    supportEmail: 'ptchepga@gmail.com',
     enabled: false,
   },
 };

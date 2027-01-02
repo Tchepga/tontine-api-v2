@@ -229,7 +229,7 @@ export class MemberService {
         await manager.update(
           MemberReport,
           { member: { id: member.id } },
-          { description: null, contestation: null },
+          { description: null, contestation: null, appeal: null },
         );
         await this.anonymizeClosureSnapshots(manager, member.id);
       }

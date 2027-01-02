@@ -4,13 +4,17 @@ import dataSourceFile from 'src/database/data-source';
 import { TontineFund1798408800000 } from 'src/database/migrations/1798408800000-TontineFund';
 import { RepairPotDistribution1798826400000 } from 'src/database/migrations/1798826400000-RepairPotDistribution';
 import { MemberReport1798830000000 } from 'src/database/migrations/1798830000000-MemberReport';
+import { MemberReportSafeguards1798851600000 } from 'src/database/migrations/1798851600000-MemberReportSafeguards';
 import { SavingsChallenge1798844400000 } from 'src/database/migrations/1798844400000-SavingsChallenge';
 import { MailService } from 'src/mail/mail.service';
 import { EventService } from 'src/event/event.service';
 import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
 import { CreateDepositDto } from 'src/tontine/dto/create-deposit.dto';
-import { MemberReportService } from 'src/tontine/member-report.service';
+import {
+  MemberReportService,
+  WARNING_CHECKS_PER_DAY,
+} from 'src/tontine/member-report.service';
 import { ReportReason } from 'src/tontine/enum/report-reason';
 import { StatusDeposit } from 'src/tontine/enum/status-deposit';
 import { Tontine } from 'src/tontine/entities/tontine.entity';
@@ -518,10 +522,13 @@ describe('Fonds sur MySQL', () => {
   });
 
   describe('signalement des membres', () => {
-    const { UNPAID, OTHER } = ReportReason;
+    const { UNPAID, LATE, OTHER } = ReportReason;
     let reports: MemberReportService;
     const NONE = { reports: 0, excluded: false, sanctioned: false };
-    const mail = { sendMemberReportEmail: jest.fn() };
+    const mail = {
+      sendMemberReportEmail: jest.fn(),
+      sendReportAppealEmail: jest.fn(async () => true),
+    };
     const ids: Record<string, number> = { awa: 1, clea: 2, sam: 3 };
 
     beforeAll(async () => {
@@ -618,13 +625,13 @@ describe('Fonds sur MySQL', () => {
     });
 
     it('sans partage, aucun avertissement ni information', async () => {
-      expect(await reports.findWarning('sam')).toEqual(NONE);
+      expect(await reports.findWarning(1, 'sam', 'awa')).toEqual(NONE);
       expect(await reports.findMine('sam')).toEqual([]);
       expect(mail.sendMemberReportEmail).not.toHaveBeenCalled();
       // Activer plus tard ne partage pas les signalements déjà faits.
       process.env.SHARED_MEMBER_REPORTS = 'true';
       await rows("UPDATE member_report SET createdAt = '2026-12-01'");
-      expect(await reports.findWarning('sam')).toEqual(NONE);
+      expect(await reports.findWarning(1, 'sam', 'awa')).toEqual(NONE);
     });
 
     it('avertit après le délai, sauf contestation, retrait ou ancienneté', async () => {
@@ -632,21 +639,21 @@ describe('Fonds sur MySQL', () => {
       const { id } = await reports.create(
         1,
         2,
-        { reason: OTHER, description: 'Secret' },
+        { reason: UNPAID, description: 'Secret' },
         'awa',
       );
       await new Promise((done) => setTimeout(done, 200));
       expect(mail.sendMemberReportEmail).toHaveBeenCalledWith(
-        expect.objectContaining({ to: 'sam@test.fr', reason: 'autre motif' }),
+        expect.objectContaining({ to: 'sam@test.fr', reason: 'cotisation impayée' }),
       );
-      const warnings = () => reports.findWarning('clea');
+      const warnings = () => reports.findWarning(1, 'clea', 'awa');
       expect(await warnings()).toEqual(NONE);
       await rows(
         `UPDATE member_report SET shareFrom = NOW() - INTERVAL 2 DAY WHERE id = ${id}`,
       );
       const shown = { reports: 1, excluded: false, sanctioned: false };
       expect(await warnings()).toEqual(shown);
-      expect(await reports.findWarning('awa')).toEqual(NONE);
+      expect(await reports.findWarning(1, 'awa', 'awa')).toEqual(NONE);
 
       expect(await reports.findMine('clea')).toMatchObject([
         { id, description: 'Secret', tontineTitle: 'Amicales' },
@@ -662,7 +669,23 @@ describe('Fonds sur MySQL', () => {
       await expect(reports.maintain(1, id, 'clea')).rejects.toThrow(
         'vous concerne',
       );
-      await reports.maintain(1, id, 'awa');
+      await expect(reports.maintain(1, id, 'awa')).rejects.toThrow(
+        'Un autre membre du bureau',
+      );
+      await expect(reports.appeal(id, 'Faux', 'clea')).rejects.toThrow(
+        'Aucun recours',
+      );
+      await reports.maintain(1, id, 'sam');
+      expect(await warnings()).toEqual(shown);
+
+      await expect(reports.appeal(id, 'Faux', 'sam')).rejects.toThrow();
+      await reports.appeal(id, 'Payé', 'clea');
+      expect(mail.sendReportAppealEmail).toHaveBeenCalledWith(id);
+      expect(await warnings()).toEqual(NONE);
+      await expect(reports.appeal(id, 'Encore', 'clea')).rejects.toThrow();
+      await rows(
+        `UPDATE member_report SET appealRejectedAt = NOW() WHERE id = ${id}`,
+      );
       expect(await warnings()).toEqual(shown);
 
       await rows(
@@ -676,9 +699,57 @@ describe('Fonds sur MySQL', () => {
       expect(await reports.findMine('clea')).toEqual([]);
     });
 
+    it('ne partage pas un retard ou un autre motif, sauf exclusion', async () => {
+      process.env.SHARED_MEMBER_REPORTS = 'true';
+      mail.sendMemberReportEmail.mockClear();
+      const late = await reports.create(1, 2, { reason: LATE }, 'awa');
+      const dto = { reason: OTHER, description: 'Insultes' };
+      const other = await reports.create(1, 2, dto, 'awa');
+      await new Promise((done) => setTimeout(done, 200));
+      expect(mail.sendMemberReportEmail).not.toHaveBeenCalled();
+      expect(await reports.findMine('clea')).toEqual([]);
+      await expect(reports.maintain(1, late.id, 'sam')).rejects.toThrow(
+        'Aucune contestation',
+      );
+      await reports.withdraw(1, late.id, 'awa');
+      await reports.withdraw(1, other.id, 'awa');
+
+      const removal = jest.spyOn(service, 'removeMember').mockResolvedValue(undefined as never);
+      const { id } = await reports.exclude(1, 2, dto, 'awa');
+      removal.mockRestore();
+      expect(await reports.findMine('clea')).toMatchObject([{ id }]);
+      await reports.withdraw(1, id, 'awa');
+    });
+
+    it('enregistre les vérifications et les limite par jour', async () => {
+      await rows('DELETE FROM member_warning_check');
+      const check = (name: string) => reports.findWarning(1, name, 'sam');
+      await check('clea');
+      expect(await rows('SELECT id FROM member_warning_check')).toEqual([]);
+
+      process.env.SHARED_MEMBER_REPORTS = 'true';
+      await check('clea');
+      await check('inconnu');
+      expect(
+        await rows(
+          'SELECT tontineId, viewerId, memberId FROM member_warning_check ORDER BY id',
+        ),
+      ).toEqual([
+        { tontineId: 1, viewerId: 3, memberId: 2 },
+        { tontineId: 1, viewerId: 3, memberId: null },
+      ]);
+      for (let i = 2; i < WARNING_CHECKS_PER_DAY; i++) await check('clea');
+      await expect(check('clea')).rejects.toMatchObject({ status: 429 });
+      await reports.findWarning(1, 'clea', 'awa');
+      await rows(
+        'UPDATE member_warning_check SET createdAt = NOW() - INTERVAL 25 HOUR',
+      );
+      await check('clea');
+    });
+
     it('compte une suspension ou une exclusion, pas une amende', async () => {
       process.env.SHARED_MEMBER_REPORTS = 'true';
-      const warning = () => reports.findWarning('clea');
+      const warning = () => reports.findWarning(1, 'clea', 'awa');
       const sanction = async (type: string) => {
         const { id } = await service.createSanction(1, {
           type,
@@ -714,7 +785,7 @@ describe('Fonds sur MySQL', () => {
       const runner = db.createQueryRunner();
       const migration = new MemberReport1798830000000();
       await migration.up(runner);
-      expect(await rows('SELECT id FROM member_report')).toHaveLength(4);
+      expect(await rows('SELECT id FROM member_report')).toHaveLength(7);
       await rows('RENAME TABLE member_report TO garde');
       await rows('CREATE TABLE member_report (id int)');
       await rows('INSERT INTO member_report VALUES (42)');
@@ -722,6 +793,7 @@ describe('Fonds sur MySQL', () => {
       await rows('CREATE TABLE copie AS SELECT * FROM garde');
       await rows('DROP TABLE garde');
       await migration.up(runner);
+      await new MemberReportSafeguards1798851600000().up(runner);
       await runner.release();
       expect(await rows('SELECT id FROM member_report_ancien')).toEqual([
         { id: 42 },

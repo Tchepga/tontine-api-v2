@@ -16,3 +16,10 @@ export const REPORT_REASON_LABELS: Record<ReportReason, string> = {
   [ReportReason.OTHER]: 'autre motif',
   [ReportReason.SANCTION]: 'sanction',
 };
+
+/** Assez graves pour avertir d'autres tontines. Une exclusion l'est toujours. */
+export const SERIOUS_REASONS = [
+  ReportReason.UNPAID,
+  ReportReason.RULES,
+  ReportReason.SANCTION,
+];
