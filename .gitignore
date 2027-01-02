@@ -9,3 +9,4 @@ upload/
 *.log
 app.pid
 coverage
+backup/

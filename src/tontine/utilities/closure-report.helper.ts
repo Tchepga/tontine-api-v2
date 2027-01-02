@@ -20,6 +20,12 @@ export interface ClosureReportInput {
   partOrders: PartOrder[];
   loopPeriod: LoopPeriod;
   snapshot: ClosureSnapshot;
+  /** Le bureau a confirmé les pots retrouvés : rien à signaler au lecteur. */
+  potsConfirmed?: boolean;
+  /** Date de correction d'un rapport déjà enregistré. */
+  correctedAt?: Date;
+  /** Le reste du départ est partagé selon le départ, sans l'ancienneté. */
+  sharedByOpening?: boolean;
 }
 
 type LoopPeriod = Parameters<typeof periodKey>[1];
@@ -28,6 +34,7 @@ type Row = [label: string, value: string];
 interface Table {
   header: string[];
   rows: string[][];
+  total?: string[];
 }
 
 export interface ClosureReport {
@@ -53,7 +60,8 @@ const formatNumber = (value: number, digits: number) =>
     minimumFractionDigits: digits,
     maximumFractionDigits: 2,
   })
-    .format(value)
+    // `|| 0` : jamais « -0,00 ».
+    .format(value || 0)
     .replace(/[\u202f\u00a0]/g, ' ');
 
 const formatAmount = (value: number, currency: string) =>
@@ -91,12 +99,23 @@ const formatPeriod = (date: Date, loopPeriod: LoopPeriod) =>
     timeZone: 'UTC',
   }).format(new Date(date));
 
+/** « janv. », ou « janv. 2027 » si la tontine dure plus d'une année. */
+const shortPeriod = (date: Date, loopPeriod: LoopPeriod, withYear: boolean) =>
+  new Intl.DateTimeFormat('fr-FR', {
+    ...(loopPeriod === 'MONTHLY'
+      ? { month: 'short' }
+      : { day: '2-digit', month: '2-digit' }),
+    ...(withYear ? { year: 'numeric' } : {}),
+    timeZone: 'UTC',
+  }).format(new Date(date));
+
 /** Solde d'une année passée, saisi comme un versement (« Report solde 2025 »). */
 const isCarryOver = (deposit: Deposit) =>
   /^\s*report\b/i.test(deposit.reasons ?? '');
 
 interface Pot {
   period: Date;
+  recipientId?: number;
   name: string;
   amount: number;
   recorded: boolean;
@@ -142,9 +161,10 @@ function unrecordedPots(input: ClosureReportInput): Pot[] {
     left = roundToCents(left - amount);
     pots.push({
       period: order.period,
+      recipientId,
       name: fullName(order.member, recipientId),
       amount,
-      recorded: false,
+      recorded: input.potsConfirmed ?? false,
     });
   }
   return pots;
@@ -165,6 +185,7 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     ...estimated,
     ...distributions.map((d) => ({
       period: d.period,
+      recipientId: d.recipient?.id,
       name: fullName(d.recipient, d.recipient?.id),
       amount: d.amount,
       recorded: true,
@@ -190,6 +211,9 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     ['Clôturée par', input.closedBy],
     ['Membres', String(snapshot.memberShares.length)],
   );
+  if (input.correctedAt) {
+    facts.push(['Rapport corrigé le', formatDate(input.correctedAt)]);
+  }
 
   const balance: Row[] = [];
   if (opening > 0) {
@@ -269,47 +293,158 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     `${formatNumber(share.sharePercent, 2)} %`;
   const nothingToShare =
     bySeniority && shares.every((share) => !share.gainAmount);
-  const members = nothingToShare
+  const startOf = (share: MemberClosureShare) =>
+    roundToCents((share.capital ?? 0) - fundBy(share));
+  const potsOf = (share: MemberClosureShare) =>
+    sum(
+      pots
+        .filter((pot) => pot.recipientId === share.memberId)
+        .map((pot) => pot.amount),
+    );
+  // Chaque ligne s'additionne : départ + versé - pots reçus + reste partagé.
+  const gainOf = (share: MemberClosureShare) => share.gainAmount ?? 0;
+  const addsUp =
+    (nothingToShare || (bySeniority && isAdjustment)) &&
+    shares.every(
+      (share) =>
+        sum([startOf(share), paidBy(share), -potsOf(share), gainOf(share)]) ===
+        share.shareAmount,
+    );
+  // Un seul tableau : les pots passent dans la ligne de leur bénéficiaire.
+  const mergePots = addsUp && sum(shares.map(potsOf)) === potsTotal;
+  const severalYears =
+    new Set(pots.map((pot) => new Date(pot.period).getUTCFullYear())).size > 1;
+  const potsCell = (share: MemberClosureShare) => {
+    const periods = pots
+      .filter((pot) => mergePots && pot.recipientId === share.memberId)
+      .map(
+        (pot) =>
+          shortPeriod(pot.period, input.loopPeriod, severalYears) +
+          (pot.recorded ? '' : ' *'),
+      );
+    return [amount(-potsOf(share)), periods.join(', ')]
+      .filter(Boolean)
+      .join('\n');
+  };
+  const amounts: Table = addsUp
     ? {
-        header: ['Membre', 'Versé', 'Au départ', 'Fonds versé', 'Lui revient'],
+        header: [
+          'Membre',
+          'Au départ',
+          'Versé',
+          'Pots reçus',
+          ...(gains ? [isLoss ? 'Ajustement' : 'Reste partagé'] : []),
+          'Lui revient',
+        ],
         rows: shares.map((share) => [
           fullName(share, share.memberId),
+          amount(startOf(share)),
           amount(paidBy(share)),
-          amount(roundToCents((share.capital ?? 0) - fundBy(share))),
-          amount(fundBy(share)),
+          potsCell(share),
+          ...(gains ? [amount(gainOf(share))] : []),
           amount(share.shareAmount),
         ]),
+        total: [
+          'Total',
+          amount(sum(shares.map(startOf))),
+          amount(sum(shares.map(paidBy))),
+          amount(-sum(shares.map(potsOf))),
+          ...(gains ? [amount(gains)] : []),
+          amount(sum(shares.map((share) => share.shareAmount))),
+        ],
       }
-    : bySeniority
+    : nothingToShare
       ? {
           header: [
             'Membre',
             'Versé',
-            'Son argent',
-            'Années',
-            shareLabel,
-            gainLabel,
+            'Au départ',
+            'Fonds versé',
             'Lui revient',
           ],
           rows: shares.map((share) => [
             fullName(share, share.memberId),
             amount(paidBy(share)),
-            amount(share.capital ?? 0),
-            String(share.seniorityYears ?? 1),
-            percent(share),
-            amount(share.gainAmount ?? 0),
+            amount(startOf(share)),
+            amount(fundBy(share)),
             amount(share.shareAmount),
           ]),
         }
-      : {
-          header: ['Membre', 'Versé', 'Part', 'Lui revient'],
-          rows: shares.map((share) => [
-            fullName(share, share.memberId),
-            amount(paidBy(share)),
-            percent(share),
-            amount(share.shareAmount),
-          ]),
-        };
+      : bySeniority
+        ? {
+            header: [
+              'Membre',
+              'Versé',
+              'Son argent',
+              'Années',
+              shareLabel,
+              gainLabel,
+              'Lui revient',
+            ],
+            rows: shares.map((share) => [
+              fullName(share, share.memberId),
+              amount(paidBy(share)),
+              amount(share.capital ?? 0),
+              String(share.seniorityYears ?? 1),
+              percent(share),
+              amount(share.gainAmount ?? 0),
+              amount(share.shareAmount),
+            ]),
+          }
+        : {
+            header: ['Membre', 'Versé', 'Part', 'Lui revient'],
+            rows: shares.map((share) => [
+              fullName(share, share.memberId),
+              amount(paidBy(share)),
+              percent(share),
+              amount(share.shareAmount),
+            ]),
+          };
+
+  // Une place dans l'ordre de passage = une part.
+  const partsOf = (share: MemberClosureShare) =>
+    input.partOrders.filter(
+      (order) => (order.member?.id ?? order.memberId) === share.memberId,
+    ).length;
+  // Colonnes placées juste après le nom : titre, valeur, total.
+  const extra: [string, (share: MemberClosureShare) => string, string][] = [];
+  if (input.partOrders.length) {
+    extra.push([
+      'Parts',
+      (share) => String(partsOf(share)),
+      String(sum(shares.map(partsOf))),
+    ]);
+  }
+  if ((nothingToShare || addsUp) && !input.sharedByOpening) {
+    extra.push([
+      'Ancienneté',
+      ({ seniorityYears: years = 1 }) => `${years} an${years > 1 ? 's' : ''}`,
+      '',
+    ]);
+  }
+  const withExtra = (row: string[], cells: string[]) => [
+    row[0],
+    ...cells,
+    ...row.slice(1),
+  ];
+  const members: Table = {
+    header: withExtra(
+      amounts.header,
+      extra.map(([title]) => title),
+    ),
+    rows: amounts.rows.map((row, i) =>
+      withExtra(
+        row,
+        extra.map(([, value]) => value(shares[i])),
+      ),
+    ),
+    total:
+      amounts.total &&
+      withExtra(
+        amounts.total,
+        extra.map(([, , total]) => total),
+      ),
+  };
 
   const notes: string[] = [];
   if (noted !== opening) {
@@ -317,7 +452,7 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
       `Le départ noté (${amount(noted)}) ne correspond pas au solde de départ de la caisse (${amount(opening)}).`,
     );
   }
-  if (estimated.length) {
+  if (estimated.length && !input.potsConfirmed) {
     notes.push(
       "* Remis avant le suivi des pots dans l'app : bénéficiaire d'après l'ordre de passage, montant d'après les cotisations de la période.",
     );
@@ -333,7 +468,13 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
   }
   if (bySeniority && gains) {
     const gap = amount(Math.abs(gains));
-    if (isAdjustment) {
+    if (isAdjustment && !isLoss) {
+      notes.push(
+        input.sharedByOpening
+          ? 'Le reste de la caisse est partagé selon ce que chacun avait au départ.'
+          : `Reste partagé : sur les ${amount(noted)} du départ, ${amount(startCapital)} appartiennent aux membres. Les ${gap} restants sont répartis entre eux selon leur argent (départ et fonds) multiplié par leur ancienneté.`,
+      );
+    } else if (isAdjustment) {
       notes.push(
         `Ajustement des retraits d'avant le départ : ${amount(gains)}. Après ces retraits, il restait ${amount(noted)} en caisse, pour ${amount(startCapital)} appartenant aux membres. Cet écart est réparti entre eux.`,
       );
@@ -347,7 +488,11 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
       );
     }
   }
-  if (nothingToShare) {
+  if (addsUp) {
+    notes.push(
+      `Chacun récupère ce qu'il avait au départ, plus ses versements${fund ? ' (cotisations et fonds)' : ''}, moins les pots qu'il a reçus${gains ? `, ${isLoss ? "avec sa part de l'ajustement" : 'plus sa part du reste'}` : ''}.`,
+    );
+  } else if (nothingToShare) {
     notes.push(
       "Chacun récupère son argent : ce qu'il avait au départ, plus le fonds qu'il a versé.",
     );
@@ -379,7 +524,7 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
         'Remis à',
         'Montant',
       ],
-      rows: pots.map((pot) => [
+      rows: (mergePots ? [] : pots).map((pot) => [
         formatPeriod(pot.period, input.loopPeriod),
         pot.name + (pot.recorded ? '' : ' *'),
         amount(pot.amount),
@@ -393,7 +538,8 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
 /** Version lisible dans l'app, sur un écran étroit. */
 export function closureReportText(report: ClosureReport): string {
   const line = ([label, value]: Row) => `${label} : ${value}`;
-  const { header, rows } = report.members;
+  const { header, total } = report.members;
+  const rows = [...report.members.rows, ...(total ? [total] : [])];
   return [
     report.tontineTitle,
     report.facts.map(line).join('\n'),
@@ -417,7 +563,14 @@ export function closureReportText(report: ClosureReport): string {
     ...rows.map((row) =>
       [
         row[0],
-        ...row.slice(1).map((value, i) => `• ${header[i + 1]} : ${value}`),
+        ...row
+          .slice(1)
+          .map(
+            (value, i) =>
+              value &&
+              `• ${header[i + 1]} : ${value.replace(/\n(.*)/, ' ($1)')}`,
+          )
+          .filter(Boolean),
       ].join('\n'),
     ),
     report.notes.join('\n'),
@@ -486,8 +639,8 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
     doc.font('Helvetica-Bold').fontSize(12);
     rowsOf([report.finalBalance]);
 
-    const table = ({ header, rows }: Table, widths: number[]) => {
-      const tableRow = (cells: string[], bold: boolean) => {
+    const table = ({ header, rows, total }: Table, widths: number[]) => {
+      const tableRow = (cells: string[], bold: boolean, color = MUTED) => {
         const font = () =>
           doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
         font();
@@ -498,10 +651,10 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
         );
         if (doc.y + height + 6 > bottom()) {
           doc.addPage();
-          if (!bold) tableRow(header, true);
+          if (cells !== header) tableRow(header, true);
         }
         const y = doc.y + 3;
-        font().fillColor(bold ? MUTED : TEXT);
+        font().fillColor(bold ? color : TEXT);
         let x = left;
         cells.forEach((text, i) => {
           doc.text(text, i === 0 ? x : x + 6, y, {
@@ -520,6 +673,7 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
       };
       tableRow(header, true);
       rows.forEach((row) => tableRow(row, false));
+      if (total) tableRow(total, true, TEXT);
     };
 
     if (report.pots.rows.length) {
@@ -528,7 +682,12 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
     }
 
     // Un tableau qui tient sur une page n'est pas coupé en deux.
-    const needed = 80 + report.members.rows.length * 18;
+    const needed =
+      80 +
+      report.members.rows.reduce(
+        (acc, row) => acc + (row.some((cell) => cell.includes('\n')) ? 29 : 18),
+        0,
+      );
     const page = bottom() - doc.page.margins.top;
     if (doc.y + needed > bottom() && needed <= page) doc.addPage();
     heading('Par membre');
