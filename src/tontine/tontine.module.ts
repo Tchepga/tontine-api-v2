@@ -17,6 +17,7 @@ import { MemberRole } from './entities/member-role.entity';
 import { Notification } from 'src/notification/entities/notification.entity';
 import { NotificationService } from 'src/notification/notification.service';
 import { PartOrder } from './entities/part-order.entity';
+import { MemberSeniority } from './entities/member-seniority.entity';
 import { PotDistribution } from './entities/pot-distribution.entity';
 import { MemberReport } from './entities/member-report.entity';
 import { SavingsChallenge } from './entities/savings-challenge.entity';
@@ -39,6 +40,7 @@ import { MemberReportService } from './member-report.service';
       Sanction,
       RateMap,
       MemberRole,
+      MemberSeniority,
       Notification,
       PartOrder,
       PotDistribution,

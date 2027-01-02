@@ -10,7 +10,7 @@ export class RapportMeeting {
   @Column()
   title: string;
 
-  @Column()
+  @Column({ type: 'text' })
   content: string;
 
   @ManyToOne(() => Member, (member) => member.rapport)

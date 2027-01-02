@@ -5,6 +5,10 @@ export interface MemberClosureShare {
   totalDeposits: number;
   shareAmount: number;
   sharePercent: number;
+  /** Seulement si la tontine tient compte de l'ancienneté. */
+  capital?: number;
+  seniorityYears?: number;
+  gainAmount?: number;
 }
 
 export interface MemberContribution {
@@ -19,6 +23,10 @@ export interface MemberContribution {
   lastDeposit: string | null;
   sharePercent: number;
   shareAmount: number;
+  /** Seulement si la tontine tient compte de l'ancienneté. */
+  capital?: number;
+  seniorityYears?: number;
+  gainAmount?: number;
 }
 
 export interface ClosureSnapshot {

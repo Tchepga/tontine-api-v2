@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { NotFoundException } from '@nestjs/common';
+import type { FastifyReply } from 'fastify';
 import * as fs from 'fs';
 import { DataSource } from 'typeorm';
 import { AuthentificationService } from 'src/authentification/authentification.service';
@@ -30,12 +31,16 @@ describe("Contrôles d'accès des tontines", () => {
       {} as never,
     );
 
+    const res = { header: jest.fn() } as never as FastifyReply & {
+      header: jest.Mock;
+    };
     let writeFile: jest.SpyInstance;
     let readFile: jest.SpyInstance;
 
     beforeEach(() => {
       jest.clearAllMocks();
       writeFile = jest.spyOn(fs.promises, 'writeFile').mockResolvedValue();
+      jest.spyOn(fs.promises, 'mkdir').mockResolvedValue(undefined);
       readFile = jest.spyOn(fs, 'readFileSync').mockReturnValue('');
     });
 
@@ -66,13 +71,24 @@ describe("Contrôles d'accès des tontines", () => {
       service.getRapport.mockResolvedValue({
         attachmentFilename: '../../.env',
       });
-      await controller.getAttachment('1', '1', req);
+      await controller.getAttachment('1', '1', req, res);
       expect(readFile).toHaveBeenCalledWith('upload/rapports/.env');
+    });
+
+    it("donne le nom du fichier, pour que l'app puisse l'ouvrir", async () => {
+      service.getRapport.mockResolvedValue({
+        attachmentFilename: '17-clôture "2026"\r\nX: 1.pdf',
+      });
+      await controller.getAttachment('1', '1', req, res);
+      expect(res.header).toHaveBeenCalledWith(
+        'Content-Disposition',
+        'attachment; filename="17-cloture _2026___X_ 1.pdf"',
+      );
     });
 
     it('répond 404 sans pièce jointe', async () => {
       service.getRapport.mockResolvedValue({ attachmentFilename: null });
-      await expect(controller.getAttachment('1', '1', req)).rejects.toThrow(
+      await expect(controller.getAttachment('1', '1', req, res)).rejects.toThrow(
         NotFoundException,
       );
     });

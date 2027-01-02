@@ -4,7 +4,7 @@ import dataSourceFile from 'src/database/data-source';
 import { TontineFund1798408800000 } from 'src/database/migrations/1798408800000-TontineFund';
 import { RepairPotDistribution1798826400000 } from 'src/database/migrations/1798826400000-RepairPotDistribution';
 import { MemberReport1798830000000 } from 'src/database/migrations/1798830000000-MemberReport';
-import { SavingsChallenge1798833600000 } from 'src/database/migrations/1798833600000-SavingsChallenge';
+import { SavingsChallenge1798844400000 } from 'src/database/migrations/1798844400000-SavingsChallenge';
 import { MailService } from 'src/mail/mail.service';
 import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
@@ -57,6 +57,9 @@ describe('Fonds sur MySQL', () => {
 
     // Base d'avant le fonds, la remise du pot et la désactivation.
     await db.runMigrations();
+    await db.undoLastMigration();
+    await db.undoLastMigration();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
@@ -356,6 +359,81 @@ describe('Fonds sur MySQL', () => {
       expect(await balance()).toBeCloseTo(before + 100, 2);
       expect(await service.getDistributions(1, 'awa')).toHaveLength(1);
     });
+  });
+
+  it("partage selon l'ancienneté, puis la reprend à la relance", async () => {
+    const before = await service.getMembersContributions(1, 'awa');
+    expect(before[0]).not.toHaveProperty('seniorityYears');
+    await rows(
+      'INSERT INTO member_seniority (tontineId, memberId, years, openingCapital) VALUES (1, 1, 3, 200), (1, 2, 1, 200)',
+    );
+    const members = await service.getMembersContributions(1, 'awa');
+    expect(members.map((m) => m.seniorityYears)).toEqual([3, 1]);
+    expect(members[0].capital).toBeGreaterThan(200);
+
+    const balance = (await cash()).amount;
+    const openingHistory = {
+      total: 300,
+      withdrawals: [{ name: 'Dia', amount: 50.5 }],
+    };
+    await service.update(1, { openingHistory });
+    expect((await service.findOne(1)).openingHistory).toEqual(openingHistory);
+    expect((await cash()).amount).toBe(balance);
+    await expect(
+      service.update(1, {
+        openingHistory: { ...openingHistory, total: 50 },
+      }),
+    ).rejects.toThrow('dépassent');
+    const { closureSummary } = await service.closeTontine(1, 'awa');
+    const shares = closureSummary.memberShares;
+    const sum = (key: 'shareAmount' | 'sharePercent') =>
+      shares.reduce((acc, share) => acc + share[key], 0);
+    expect(sum('shareAmount')).toBeCloseTo(balance, 2);
+    expect(sum('sharePercent')).toBeCloseTo(100, 1);
+    for (const share of shares) {
+      expect(share.shareAmount).toBeCloseTo(
+        share.capital + share.gainAmount,
+        2,
+      );
+    }
+
+    const [rapport] = await service.getRapports(1, 'awa');
+    expect(rapport.author.id).toBe(1);
+    expect(rapport.content.length).toBeGreaterThan(255);
+    expect(rapport.content).toContain('Solde à la clôture');
+    expect(rapport.content).toContain('POTS REMIS');
+    expect(rapport.content).toContain('Retrait de Dia : -50,50 €');
+    // Tous les mouvements sont expliqués, sans écart.
+    expect(rapport.content).not.toContain('Autres mouvements');
+    expect(rapport.attachmentFilename).toMatch(/\.pdf$/);
+    await expect(service.closeTontine(1, 'awa')).rejects.toThrow();
+    await expect(
+      service.removeRapport(1, rapport.id, 'awa'),
+    ).rejects.toThrow();
+    expect(await service.getRapports(1, 'awa')).toHaveLength(1);
+    await rows('DELETE FROM rapport_meeting');
+
+    const next = await service.restartTontine(1, {});
+    expect(
+      await rows(
+        `SELECT memberId, years, openingCapital FROM member_seniority WHERE tontineId = ${next.id} ORDER BY memberId`,
+      ),
+    ).toEqual(
+      shares.map((share) => ({
+        memberId: share.memberId,
+        years: share.seniorityYears + 1,
+        openingCapital: share.shareAmount,
+      })),
+    );
+
+    await rows(
+      `DELETE FROM tontine_members_member WHERE tontineId = ${next.id}`,
+    );
+    await rows(`DELETE FROM member_role WHERE tontineId = ${next.id}`);
+    await rows(`DELETE FROM tontine WHERE id = ${next.id}`);
+    await rows(
+      "UPDATE tontine SET status = 'ACTIVE', closedAt = NULL, closureSnapshot = NULL WHERE id = 1",
+    );
   });
 
   describe('signalement des membres', () => {
@@ -683,7 +761,7 @@ describe('Fonds sur MySQL', () => {
 
     it('migration relançable, qui met de côté une ancienne table', async () => {
       const runner = db.createQueryRunner();
-      const migration = new SavingsChallenge1798833600000();
+      const migration = new SavingsChallenge1798844400000();
       await migration.up(runner);
       expect(await challenges.findAll(1, 'awa')).toHaveLength(3);
       await rows('DROP TABLE savings_challenge_step');
@@ -734,6 +812,8 @@ describe('Fonds sur MySQL', () => {
 
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
+    await db.undoLastMigration();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();

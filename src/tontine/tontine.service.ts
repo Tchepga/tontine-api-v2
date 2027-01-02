@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   HttpException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { Role } from 'src/authentification/entities/roles/roles.enum';
@@ -11,7 +12,7 @@ import { User } from 'src/authentification/entities/user.entity';
 import { Member } from 'src/member/entities/member.entity';
 import { MemberService } from 'src/member/member.service';
 import { ErrorCode } from 'src/shared/utilities/error-code';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, Not } from 'typeorm';
 import { CreateDepositDto } from './dto/create-deposit.dto';
 import {
   DEPOSITS_DEFAULT_LIMIT,
@@ -36,6 +37,7 @@ import { CashFlow } from './entities/cashflow.entity';
 import { ConfigTontine } from './entities/config-tontine.entity';
 import { Deposit } from './entities/deposit.entity';
 import { MemberRole } from './entities/member-role.entity';
+import { MemberSeniority } from './entities/member-seniority.entity';
 import { PotDistribution } from './entities/pot-distribution.entity';
 import { RapportMeeting } from './entities/rapport-meeting.entity';
 import { RateMap } from './entities/rate-map.entity';
@@ -54,12 +56,23 @@ import { PartOrder } from './entities/part-order.entity';
 import { CreateMemberDto } from 'src/member/dto/create-member.dto';
 import { isMemberOfTontine } from './utilities/service.helper';
 import {
+  buildClosureReport,
+  closureReportPdf,
+  closureReportText,
+} from './utilities/closure-report.helper';
+import { saveRapportFile } from './utilities/rapport-file.helper';
+import {
   distributeFund,
   fundDueFor,
   fundOf,
   periodKey,
   roundToCents,
 } from './utilities/fund.helper';
+import {
+  pendingPot,
+  SeniorityShare,
+  shareBySeniority,
+} from './utilities/seniority.helper';
 import { hasDuplicateTontineTitle } from './utilities/tontine-title.helper';
 import { RestartTontineDto } from './dto/restart-tontine.dto';
 import { TontineStatus } from './enum/tontine-status';
@@ -83,6 +96,7 @@ interface MemberDepositStats {
 
 @Injectable()
 export class TontineService {
+  private readonly logger = new Logger(TontineService.name);
 
   constructor(
     private readonly dataSource: DataSource,
@@ -256,10 +270,17 @@ export class TontineService {
     return tontine;
   }
 
-  async closeTontine(tontineId: number): Promise<{
-    tontine: Tontine;
-    closureSummary: ClosureSummaryResponse;
-  }> {
+  /**
+   * Clôture la tontine et range son rapport avec ceux des réunions. Les champs
+   * de la tontine sont aussi à la racine de la réponse : c'est là que l'app les
+   * lit.
+   */
+  async closeTontine(
+    tontineId: number,
+    username: string,
+  ): Promise<
+    Tontine & { tontine: Tontine; closureSummary: ClosureSummaryResponse }
+  > {
     const tontine = await this.findOne(tontineId);
     if (!tontine) {
       throw new NotFoundException('Tontine not found');
@@ -281,16 +302,86 @@ export class TontineService {
       memberShares,
     };
 
-    tontine.status = TontineStatus.CLOSED;
-    tontine.closedAt = closedAt;
-    tontine.closureSnapshot = closureSnapshot;
+    const rapport = await this.buildClosureRapport(
+      tontine,
+      username,
+      closedAt,
+      closureSnapshot,
+    );
 
-    const saved = await this.dataSource.getRepository(Tontine).save(tontine);
+    // Tout ou rien, et une seule fois même si deux demandes arrivent ensemble.
+    await this.dataSource.transaction(async (manager) => {
+      const { affected } = await manager.getRepository(Tontine).update(
+        { id: tontineId, status: Not(TontineStatus.CLOSED) },
+        { status: TontineStatus.CLOSED, closedAt, closureSnapshot },
+      );
+      if (!affected) {
+        throw new BadRequestException({
+          message: 'Cette tontine est déjà clôturée.',
+          errorCode: ErrorCode.TONTINE_ALREADY_CLOSED,
+        });
+      }
+      await manager.getRepository(RapportMeeting).save(rapport);
+    });
 
+    const saved = await this.withTontineScopedRoles(
+      Object.assign(tontine, {
+        status: TontineStatus.CLOSED,
+        closedAt,
+        closureSnapshot,
+      }),
+    );
     return {
+      ...saved,
       tontine: saved,
       closureSummary: this.buildClosureSummary(saved),
     };
+  }
+
+  private async buildClosureRapport(
+    tontine: Tontine,
+    username: string,
+    closedAt: Date,
+    snapshot: ClosureSnapshot,
+  ): Promise<RapportMeeting> {
+    const author = await this.memberService.findByUsername(username);
+    if (!author) {
+      throw new NotFoundException('Member not found');
+    }
+    const report = buildClosureReport({
+      tontineTitle: tontine.title,
+      closedAt,
+      closedBy: `${author.firstname ?? ''} ${author.lastname ?? ''}`.trim(),
+      openingBalance: tontine.cashFlow.openingBalance,
+      history: tontine.openingHistory,
+      deposits: await this.getDepositsForTontine(tontine.cashFlow.id),
+      distributions: await this.dataSource
+        .getRepository(PotDistribution)
+        .find({
+          where: { cashFlow: { id: tontine.cashFlow.id } },
+          relations: ['recipient'],
+        }),
+      partOrders: tontine.config?.partOrders ?? [],
+      loopPeriod: tontine.config?.loopPeriod,
+      snapshot,
+    });
+
+    const rapport = new RapportMeeting();
+    rapport.title = report.title;
+    rapport.content = closureReportText(report);
+    rapport.author = author;
+    rapport.tontine = tontine;
+    rapport.createdAt = closedAt;
+    try {
+      rapport.attachmentFilename = await saveRapportFile(
+        'rapport-de-cloture.pdf',
+        await closureReportPdf(report),
+      );
+    } catch (error) {
+      // Le texte suffit : un disque plein ne doit pas empêcher la clôture.
+      this.logger.error('PDF du rapport de clôture non créé', error);
+    }
+    return rapport;
   }
 
   async getClosureSummary(
@@ -386,6 +477,21 @@ export class TontineService {
         await memberRoleRepo.save(memberRole);
       }
 
+      // Un an de plus, et l'argent reçu à la clôture comme argent de départ.
+      const bySeniority = (source.closureSnapshot?.memberShares ?? []).filter(
+        (share) =>
+          share.seniorityYears != null &&
+          source.members.some((member) => member.id === share.memberId),
+      );
+      for (const share of bySeniority) {
+        await queryRunner.manager.getRepository(MemberSeniority).save({
+          tontineId: tontineSaved.id,
+          memberId: share.memberId,
+          years: share.seniorityYears + 1,
+          openingCapital: carryOverCash ? share.shareAmount : 0,
+        });
+      }
+
       await queryRunner.commitTransaction();
       return this.findOneWithScopedRoles(tontineSaved.id);
     } catch (err) {
@@ -450,6 +556,11 @@ export class TontineService {
     );
     const remainingBalance = tontine.cashFlow.amount;
     const memberCount = tontine.members.length;
+    const bySeniority = await this.computeSeniorityShares(
+      tontine,
+      deposits,
+      false,
+    );
 
     return tontine.members.map((member) => {
       const stats = statsByMember.get(member.id) ?? {
@@ -478,6 +589,7 @@ export class TontineService {
         lastDeposit: stats.lastDeposit?.toISOString() ?? null,
         sharePercent,
         shareAmount,
+        ...bySeniority?.get(member.id),
       };
     });
   }
@@ -566,6 +678,11 @@ export class TontineService {
     );
     const remainingBalance = tontine.cashFlow.amount;
     const memberCount = tontine.members.length;
+    const bySeniority = await this.computeSeniorityShares(
+      tontine,
+      deposits,
+      true,
+    );
 
     return tontine.members.map((member) => {
       const totalDeposits = statsByMember.get(member.id)?.totalApproved ?? 0;
@@ -583,8 +700,51 @@ export class TontineService {
         totalDeposits,
         shareAmount,
         sharePercent,
+        ...bySeniority?.get(member.id),
       };
     });
+  }
+
+  /**
+   * Parts selon l'ancienneté, ou `null` si la tontine n'en tient pas compte. À
+   * la clôture, toute la caisse est partagée ; avant, le pot en cours est mis
+   * de côté.
+   */
+  private async computeSeniorityShares(
+    tontine: Tontine,
+    deposits: Deposit[],
+    closing: boolean,
+  ): Promise<Map<number, SeniorityShare> | null> {
+    const seniorities = await this.dataSource
+      .getRepository(MemberSeniority)
+      .find({ where: { tontineId: tontine.id } });
+    if (!seniorities.length) {
+      return null;
+    }
+    const members = tontine.members.map((member) => {
+      const seniority = seniorities.find((s) => s.memberId === member.id);
+      const fund = deposits
+        .filter(
+          (d) =>
+            d.author.id === member.id && d.status === StatusDeposit.APPROVED,
+        )
+        .reduce((acc, d) => acc + fundOf(d), 0);
+      return {
+        memberId: member.id,
+        years: seniority?.years ?? 1,
+        capital: (seniority?.openingCapital ?? 0) + fund,
+      };
+    });
+    let cash = tontine.cashFlow.amount;
+    if (!closing) {
+      const distributions = await this.dataSource
+        .getRepository(PotDistribution)
+        .find({ where: { cashFlow: { id: tontine.cashFlow.id } } });
+      cash -= pendingPot(deposits, distributions, tontine.config.loopPeriod);
+    }
+    return new Map(
+      shareBySeniority(members, roundToCents(cash)).map((s) => [s.memberId, s]),
+    );
   }
 
   /** Une tontine désactivée est introuvable, en lecture comme en écriture. */
@@ -652,6 +812,15 @@ export class TontineService {
         id,
       );
       updateTontineDto.title = updateTontineDto.title.trim();
+    }
+
+    const history = updateTontineDto.openingHistory;
+    const withdrawn = (history?.withdrawals ?? []).reduce(
+      (acc, { amount }) => acc + amount,
+      0,
+    );
+    if (history && roundToCents(withdrawn) > history.total) {
+      throw new BadRequestException('Les retraits dépassent le total.');
     }
 
     return this.dataSource.getRepository(Tontine).save({

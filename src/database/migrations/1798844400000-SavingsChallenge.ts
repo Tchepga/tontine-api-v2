@@ -55,8 +55,8 @@ const TABLES = [
  * versement ne change. Une table du même nom mais d'une autre structure est
  * mise de côté avec ses lignes. Relançable.
  */
-export class SavingsChallenge1798833600000 implements MigrationInterface {
-  name = 'SavingsChallenge1798833600000';
+export class SavingsChallenge1798844400000 implements MigrationInterface {
+  name = 'SavingsChallenge1798844400000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasColumn('config_tontine', COLUMN))) {
