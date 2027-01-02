@@ -1,10 +1,11 @@
 import { Member } from 'src/member/entities/member.entity';
+import { RemovableEntity } from 'src/shared/utilities/removable.entity';
 import { Column, Entity, ManyToOne, PrimaryGeneratedColumn } from 'typeorm';
 import { CashFlow } from './cashflow.entity';
 
 /** Pot remis à un membre. Son montant est retiré du solde de la caisse. */
 @Entity()
-export class PotDistribution {
+export class PotDistribution extends RemovableEntity {
   @PrimaryGeneratedColumn()
   id: number;
 

@@ -423,7 +423,11 @@ export class TontineController {
     @Param('sanctionId') sanctionId: string,
     @Req() req: any,
   ) {
-    const removed = await this.tontineService.removeSanction(+id, +sanctionId);
+    const removed = await this.tontineService.removeSanction(
+      +id,
+      +sanctionId,
+      req.user.username,
+    );
     await this.memberReportService.syncSanction(
       +id,
       +sanctionId,

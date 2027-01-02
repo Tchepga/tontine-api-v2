@@ -5,6 +5,7 @@ import { TontineFund1798408800000 } from 'src/database/migrations/1798408800000-
 import { RepairPotDistribution1798826400000 } from 'src/database/migrations/1798826400000-RepairPotDistribution';
 import { MemberReport1798830000000 } from 'src/database/migrations/1798830000000-MemberReport';
 import { MailService } from 'src/mail/mail.service';
+import { EventService } from 'src/event/event.service';
 import { MemberService } from 'src/member/member.service';
 import { NotificationService } from 'src/notification/notification.service';
 import { CreateDepositDto } from 'src/tontine/dto/create-deposit.dto';
@@ -55,6 +56,7 @@ describe('Fonds sur MySQL', () => {
 
     // Base d'avant le fonds, la remise du pot et la désactivation.
     await db.runMigrations();
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
@@ -357,6 +359,88 @@ describe('Fonds sur MySQL', () => {
     });
   });
 
+  it('garde en base ce qui est supprimé, sans plus le compter', async () => {
+    const events = new EventService(
+      db,
+      { create: async () => undefined } as unknown as NotificationService,
+      service,
+    );
+    const state = async () => ({
+      cash: await cash(),
+      deposits: await service.getDeposits(1, 'awa'),
+      contributions: await service.getMembersContributions(1, 'awa'),
+      pots: await service.getDistributions(1, 'awa'),
+      sanctions: await service.getSanctions(1, 'awa'),
+      rapports: await service.getRapports(1, 'awa'),
+      events: await events.findAll(1, 'awa'),
+    });
+    const before = await state();
+
+    const deposit = await service.createDeposit(
+      1,
+      {
+        amount: 300,
+        memberId: 2,
+        reasons: 'VERSEMENT',
+        currency: 'EUR',
+        creationDate: '2028-01-05T00:00:00.000Z',
+      } as CreateDepositDto,
+      StatusDeposit.APPROVED,
+      user,
+    );
+    const give = () =>
+      service.createDistribution(
+        1,
+        { recipientId: 2, amount: 40, period: '2028-01-05' },
+        user,
+      );
+    const pot = await give();
+    const sanction = await service.createSanction(1, {
+      type: 'WARNING',
+      description: 'Retard',
+      memberId: 2,
+    } as never);
+    const rapport = await service.createRapport(1, 'awa', {
+      title: 'Réunion',
+      content: 'Texte',
+    } as never);
+    await rows(
+      "INSERT INTO event (id, title, type, description, startDate, authorId, tontineId) VALUES (90, 'Fête', 'MEETING', '', '2028-01-05', 1, 1)",
+    );
+    const during = await state();
+    expect(during.cash.amount).toBeCloseTo(before.cash.amount + 260, 2);
+    expect(during.events).toHaveLength(before.events.length + 1);
+
+    await service.removeDeposit(1, deposit.id, user);
+    await service.removeDistribution(1, pot.id, user);
+    await service.removeSanction(1, sanction.id, 'awa');
+    await service.removeRapport(1, rapport.id, 'awa');
+    await events.remove(90, user);
+
+    expect(await state()).toEqual(before);
+    for (const [table, id] of [
+      ['deposit', deposit.id],
+      ['pot_distribution', pot.id],
+      ['sanction', sanction.id],
+      ['rapport_meeting', rapport.id],
+      ['event', 90],
+    ]) {
+      expect(
+        await rows(
+          `SELECT deletedAt, deletedById FROM \`${table}\` WHERE id = ${id}`,
+        ),
+      ).toEqual([{ deletedAt: expect.any(Date), deletedById: 1 }]);
+    }
+    // Une seconde suppression ne change ni la date ni l'auteur.
+    await expect(service.removeDeposit(1, deposit.id, user)).rejects.toThrow(
+      'not found',
+    );
+    expect(await service.getRapport(1, rapport.id, 'awa')).toBeNull();
+    // Le même pot peut être noté de nouveau après une annulation.
+    await service.removeDistribution(1, (await give()).id, user);
+    expect(await state()).toEqual(before);
+  });
+
   it("partage selon l'ancienneté, puis la reprend à la relance", async () => {
     const before = await service.getMembersContributions(1, 'awa');
     expect(before[0]).not.toHaveProperty('seniorityYears');
@@ -620,7 +704,7 @@ describe('Fonds sur MySQL', () => {
         excluded: true,
         sanctioned: true,
       });
-      await service.removeSanction(1, id);
+      await service.removeSanction(1, id, 'awa');
       await reports.syncSanction(1, id, 'awa');
       expect(await warning()).toEqual(NONE);
     });
@@ -683,6 +767,7 @@ describe('Fonds sur MySQL', () => {
 
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
+    await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
