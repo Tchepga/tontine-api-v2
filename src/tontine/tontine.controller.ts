@@ -242,8 +242,16 @@ export class TontineController {
   @Roles(Role.PRESIDENT)
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  getMemberWarning(@Param('username') username: string) {
-    return this.memberReportService.findWarning(username);
+  getMemberWarning(
+    @Param('id') id: string,
+    @Param('username') username: string,
+    @Req() req: any,
+  ) {
+    return this.memberReportService.findWarning(
+      +id,
+      username,
+      req.user.username,
+    );
   }
 
   @Patch(':id/member-report/:reportId/maintain')

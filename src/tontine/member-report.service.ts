@@ -1,16 +1,24 @@
 import {
+  BadRequestException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { Member } from 'src/member/entities/member.entity';
 import { MemberService } from 'src/member/member.service';
 import { MailService } from 'src/mail/mail.service';
-import { DataSource, EntityManager, IsNull, MoreThan } from 'typeorm';
+import { DataSource, EntityManager, IsNull, MoreThan, Not } from 'typeorm';
 import { MemberReportReasonDto } from './dto/create-member-report.dto';
 import { MemberReport } from './entities/member-report.entity';
+import { MemberWarningCheck } from './entities/member-warning-check.entity';
 import { Sanction } from './entities/sanction.entity';
-import { REPORT_REASON_LABELS, ReportReason } from './enum/report-reason';
+import {
+  REPORT_REASON_LABELS,
+  ReportReason,
+  SERIOUS_REASONS,
+} from './enum/report-reason';
 import { TontineService } from './tontine.service';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -18,6 +26,8 @@ const DAY = 24 * 60 * 60 * 1000;
 export const CONTEST_DAYS = 7;
 /** Au-delà, un signalement n'avertit plus les autres tontines. */
 export const SHARE_DAYS = 365;
+/** Profils qu'un président peut vérifier en 24 heures. */
+export const WARNING_CHECKS_PER_DAY = 20;
 
 /**
  * Avertir d'autres tontines crée une liste partagée de personnes : la CNIL
@@ -29,6 +39,10 @@ export const isSharingEnabled = () =>
 const EXCLUSION = 'EXCLUSION';
 /** Types envoyés par l'application. */
 const SERIOUS_SANCTIONS = ['SUSPENSION', EXCLUSION];
+
+/** Seuls les faits graves avertissent les autres tontines. */
+const isShared = (reason: ReportReason, excluded: boolean) =>
+  isSharingEnabled() && (excluded || SERIOUS_REASONS.includes(reason));
 
 export interface MemberWarning {
   /** Signalements, sans compter les sanctions. */
@@ -64,13 +78,18 @@ export class MemberReportService {
    * Avertissement avant d'ajouter ce compte : combien de signalements, et s'il
    * a été exclu ou sanctionné. Ni motif, ni date, ni auteur, ni tontine. Le
    * compte est désigné par son identifiant exact : ni le nom ni le téléphone ne
-   * prouvent une identité.
+   * prouvent une identité. Chaque consultation est enregistrée.
    */
-  async findWarning(username: string): Promise<MemberWarning> {
+  async findWarning(
+    tontineId: number,
+    username: string,
+    viewerUsername: string,
+  ): Promise<MemberWarning> {
     if (!isSharingEnabled()) {
       return { reports: 0, excluded: false, sanctioned: false };
     }
     const now = Date.now();
+    await this.logCheck(tontineId, username, viewerUsername, now);
     const reports = await this.dataSource.getRepository(MemberReport).find({
       where: {
         member: { user: { username } },
@@ -79,10 +98,11 @@ export class MemberReportService {
       },
     });
     const shown = reports.filter(
-      ({ shareFrom, contestedAt, maintainedAt }) =>
-        shareFrom &&
-        shareFrom.getTime() <= now &&
-        (!contestedAt || maintainedAt),
+      (report) =>
+        report.shareFrom &&
+        report.shareFrom.getTime() <= now &&
+        (!report.contestedAt || report.maintainedAt) &&
+        (!report.appealedAt || report.appealRejectedAt),
     );
     const sanctions = shown.filter((r) => r.reason === ReportReason.SANCTION);
     return {
@@ -90,6 +110,36 @@ export class MemberReportService {
       excluded: shown.some((r) => r.excluded),
       sanctioned: sanctions.length > 0,
     };
+  }
+
+  /** Un compte inconnu est compté aussi : sinon, on pourrait en deviner. */
+  private async logCheck(
+    tontineId: number,
+    username: string,
+    viewerUsername: string,
+    now: number,
+  ): Promise<void> {
+    const repository = this.dataSource.getRepository(MemberWarningCheck);
+    const viewer = await this.findAuthor(viewerUsername);
+    const checks = await repository.countBy({
+      viewer: { id: viewer.id },
+      createdAt: MoreThan(new Date(now - DAY)),
+    });
+    if (checks >= WARNING_CHECKS_PER_DAY) {
+      throw new HttpException(
+        'Trop de profils vérifiés en 24 heures. Réessayez demain.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    const member = await this.dataSource
+      .getRepository(Member)
+      .findOneBy({ user: { username } });
+    await repository.save({
+      createdAt: new Date(now),
+      tontine: { id: tontineId },
+      viewer: { id: viewer.id },
+      member: member && { id: member.id },
+    });
   }
 
   /** Signalements partageables qui visent la personne connectée. */
@@ -112,6 +162,8 @@ export class MemberReportService {
         shareUntil: new Date(report.createdAt.getTime() + SHARE_DAYS * DAY),
         contestedAt: report.contestedAt,
         maintainedAt: report.maintainedAt,
+        appealedAt: report.appealedAt,
+        appealRejectedAt: report.appealRejectedAt,
         tontineTitle: report.tontine.title,
       }));
   }
@@ -141,6 +193,37 @@ export class MemberReportService {
     return { success: true };
   }
 
+  /**
+   * Recours auprès de Thoua, une fois le signalement maintenu. Le partage
+   * s'arrête jusqu'à la décision : `withdrawnAt` s'il est accepté,
+   * `appealRejectedAt` s'il est refusé, saisis à la main en base.
+   */
+  async appeal(
+    reportId: number,
+    message: string,
+    username: string,
+  ): Promise<{ success: true }> {
+    const repository = this.dataSource.getRepository(MemberReport);
+    const report = await repository.findOneBy({
+      id: reportId,
+      member: { user: { username } },
+      withdrawnAt: IsNull(),
+      maintainedAt: Not(IsNull()),
+      appealedAt: IsNull(),
+    });
+    if (!report) {
+      throw new NotFoundException('Aucun recours possible sur ce signalement.');
+    }
+    await repository.update(reportId, {
+      appealedAt: new Date(),
+      appeal: message,
+    });
+    this.mailService
+      .sendReportAppealEmail(reportId)
+      .catch((error) => console.error(error));
+    return { success: true };
+  }
+
   async create(
     tontineId: number,
     memberId: number,
@@ -155,7 +238,7 @@ export class MemberReportService {
       username,
       false,
     );
-    this.inform(memberId, tontineId, dto);
+    this.inform(memberId, tontineId, dto, false);
     return report;
   }
 
@@ -178,7 +261,7 @@ export class MemberReportService {
       await this.tontineService.removeMember(tontineId, memberId, manager);
       return report;
     });
-    this.inform(memberId, tontineId, dto);
+    this.inform(memberId, tontineId, dto, true);
     return report;
   }
 
@@ -188,7 +271,11 @@ export class MemberReportService {
     reportId: number,
     username: string,
   ): Promise<{ success: true }> {
-    const author = await this.assertCanDecide(tontineId, reportId, username);
+    const { author } = await this.assertCanDecide(
+      tontineId,
+      reportId,
+      username,
+    );
     await this.dataSource.getRepository(MemberReport).update(reportId, {
       withdrawnAt: new Date(),
       withdrawnBy: { id: author.id },
@@ -196,13 +283,28 @@ export class MemberReportService {
     return { success: true };
   }
 
-  /** Après une contestation, le bureau confirme : le partage reprend. */
+  /**
+   * Après une contestation, le bureau confirme : le partage reprend. L'auteur
+   * du signalement peut le retirer, mais pas juger la contestation.
+   */
   async maintain(
     tontineId: number,
     reportId: number,
     username: string,
   ): Promise<{ success: true }> {
-    const author = await this.assertCanDecide(tontineId, reportId, username);
+    const { author, report } = await this.assertCanDecide(
+      tontineId,
+      reportId,
+      username,
+    );
+    if (author.id === report.author.id) {
+      throw new ForbiddenException(
+        'Un autre membre du bureau doit répondre à cette contestation.',
+      );
+    }
+    if (!report.contestedAt || report.maintainedAt) {
+      throw new BadRequestException('Aucune contestation en attente.');
+    }
     await this.dataSource.getRepository(MemberReport).update(reportId, {
       maintainedAt: new Date(),
       maintainedBy: { id: author.id },
@@ -255,7 +357,7 @@ export class MemberReportService {
         excluded,
         sanctionId,
       );
-      this.inform(member.id, tontineId, dto);
+      this.inform(member.id, tontineId, dto, excluded);
     } catch (error) {
       console.error(error);
     }
@@ -266,7 +368,7 @@ export class MemberReportService {
     tontineId: number,
     reportId: number,
     username: string,
-  ): Promise<Member> {
+  ): Promise<{ author: Member; report: MemberReport }> {
     const repository = this.dataSource.getRepository(MemberReport);
     const report = await repository.findOne({
       where: {
@@ -274,7 +376,7 @@ export class MemberReportService {
         tontine: { id: tontineId },
         withdrawnAt: IsNull(),
       },
-      relations: ['member'],
+      relations: ['member', 'author'],
     });
     if (!report) {
       throw new NotFoundException('Signalement introuvable.');
@@ -285,7 +387,7 @@ export class MemberReportService {
         'Vous ne pouvez pas décider d’un signalement qui vous concerne.',
       );
     }
-    return author;
+    return { author, report };
   }
 
   private async save(
@@ -318,7 +420,9 @@ export class MemberReportService {
       sanctionId,
       createdAt: new Date(now),
       withdrawnAt: null,
-      shareFrom: isSharingEnabled() ? new Date(now + CONTEST_DAYS * DAY) : null,
+      shareFrom: isShared(reason, excluded)
+        ? new Date(now + CONTEST_DAYS * DAY)
+        : null,
       tontine: { id: tontineId },
       member: { id: memberId },
       author: { id: author.id },
@@ -335,8 +439,9 @@ export class MemberReportService {
     memberId: number,
     tontineId: number,
     { reason }: MemberReportReasonDto,
+    excluded: boolean,
   ): void {
-    if (!isSharingEnabled()) return;
+    if (!isShared(reason, excluded)) return;
     const send = async () => {
       const member = await this.memberService.findOne(memberId);
       if (!member.email) return;

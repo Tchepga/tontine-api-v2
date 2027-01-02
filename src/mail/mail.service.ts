@@ -173,7 +173,7 @@ export class MailService {
       '',
       `Dans ${params.contestDays} jours, si le président d'une autre tontine veut vous y ajouter, il verra que votre profil compte un signalement, une exclusion ou une sanction. Il ne verra ni le motif, ni la tontine.`,
       '',
-      "Si vous n'êtes pas d'accord, contestez dans l'application Thoua : Compte, puis « Signalements vous concernant ». Il ne comptera plus tant que le bureau n'aura pas répondu.",
+      "Si vous n'êtes pas d'accord, contestez dans l'application Thoua : Compte, puis « Signalements vous concernant ». Il ne comptera plus tant qu'un autre membre du bureau n'aura pas répondu. S'il le maintient, vous pourrez demander à Thoua de trancher.",
     ].join('\n');
     const { error } = await this.resend.emails.send({
       from: environment.mailConfig.fromEmail,
@@ -183,6 +183,24 @@ export class MailService {
     });
     if (error) {
       this.logger.error(`Échec de l'e-mail de signalement : ${error.message}`);
+    }
+    return !error;
+  }
+
+  /** Recours à examiner par l'éditeur. Le texte reste en base. */
+  async sendReportAppealEmail(reportId: number): Promise<boolean> {
+    if (!this.isConfigured() || !this.resend) {
+      this.logger.warn(`Resend non configuré : recours ${reportId} à examiner`);
+      return false;
+    }
+    const { error } = await this.resend.emails.send({
+      from: environment.mailConfig.fromEmail,
+      to: environment.mailConfig.supportEmail,
+      subject: `Thoua : recours sur le signalement n° ${reportId}`,
+      text: `Un membre demande à Thoua de réexaminer le signalement n° ${reportId}. Il ne compte plus dans l'avertissement aux autres tontines tant que vous n'avez pas décidé. Les explications sont dans la table member_report.`,
+    });
+    if (error) {
+      this.logger.error(`Échec de l'e-mail de recours : ${error.message}`);
     }
     return !error;
   }

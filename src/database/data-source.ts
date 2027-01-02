@@ -11,6 +11,7 @@ import { Deposit } from '../tontine/entities/deposit.entity';
 import { MemberRole } from '../tontine/entities/member-role.entity';
 import { MemberSeniority } from '../tontine/entities/member-seniority.entity';
 import { MemberReport } from '../tontine/entities/member-report.entity';
+import { MemberWarningCheck } from '../tontine/entities/member-warning-check.entity';
 import { PartOrder } from '../tontine/entities/part-order.entity';
 import { PotDistribution } from '../tontine/entities/pot-distribution.entity';
 import { RapportMeeting } from '../tontine/entities/rapport-meeting.entity';
@@ -32,6 +33,7 @@ const entities = [
   MemberRole,
   MemberSeniority,
   MemberReport,
+  MemberWarningCheck,
   Loan,
   Event,
   Notification,

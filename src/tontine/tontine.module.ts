@@ -20,6 +20,7 @@ import { PartOrder } from './entities/part-order.entity';
 import { MemberSeniority } from './entities/member-seniority.entity';
 import { PotDistribution } from './entities/pot-distribution.entity';
 import { MemberReport } from './entities/member-report.entity';
+import { MemberWarningCheck } from './entities/member-warning-check.entity';
 import { MyReportController } from './my-report.controller';
 import { MemberReportService } from './member-report.service';
 
@@ -40,6 +41,7 @@ import { MemberReportService } from './member-report.service';
       PartOrder,
       PotDistribution,
       MemberReport,
+      MemberWarningCheck,
     ]),
     MemberModule,
     MailModule,

@@ -50,6 +50,16 @@ export class MemberReport {
   @Column({ type: 'datetime', nullable: true })
   maintainedAt: Date | null;
 
+  /** Recours auprès de Thoua : suspend le partage jusqu'à sa décision. */
+  @Column({ type: 'datetime', nullable: true })
+  appealedAt: Date | null;
+
+  @Column({ type: 'varchar', length: 500, nullable: true })
+  appeal: string | null;
+
+  @Column({ type: 'datetime', nullable: true })
+  appealRejectedAt: Date | null;
+
   @ManyToOne(() => Tontine, { nullable: false })
   tontine: Tontine;
 
