@@ -384,6 +384,7 @@ describe('Fonds sur MySQL', () => {
     expect(rapport.author.id).toBe(1);
     expect(rapport.content.length).toBeGreaterThan(255);
     expect(rapport.content).toContain('Solde à la clôture');
+    expect(rapport.content).toContain('POTS REMIS');
     // Tous les mouvements sont expliqués, sans écart.
     expect(rapport.content).not.toContain('Autres mouvements');
     expect(rapport.attachmentFilename).toMatch(/\.pdf$/);

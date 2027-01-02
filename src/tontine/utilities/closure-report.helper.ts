@@ -3,7 +3,8 @@ import { Deposit } from '../entities/deposit.entity';
 import { PotDistribution } from '../entities/pot-distribution.entity';
 import { StatusDeposit } from '../enum/status-deposit';
 import { ClosureSnapshot, MemberClosureShare } from '../types/closure-snapshot';
-import { fundOf, roundToCents } from './fund.helper';
+import { PartOrder } from '../entities/part-order.entity';
+import { fundOf, isContribution, periodKey, roundToCents } from './fund.helper';
 
 export interface ClosureReportInput {
   tontineTitle: string;
@@ -11,11 +12,20 @@ export interface ClosureReportInput {
   closedBy: string;
   openingBalance: number;
   deposits: Deposit[];
+  /** Avec leur bénéficiaire. */
   distributions: PotDistribution[];
+  partOrders: PartOrder[];
+  loopPeriod: LoopPeriod;
   snapshot: ClosureSnapshot;
 }
 
+type LoopPeriod = Parameters<typeof periodKey>[1];
 type Row = [label: string, value: string];
+
+interface Table {
+  header: string[];
+  rows: string[][];
+}
 
 export interface ClosureReport {
   title: string;
@@ -25,7 +35,8 @@ export interface ClosureReport {
   /** Du solde de départ au solde final : les montants s'additionnent. */
   balance: Row[];
   finalBalance: Row;
-  members: { header: string[]; rows: string[][] };
+  pots: Table;
+  members: Table;
   notes: string[];
 }
 
@@ -55,9 +66,80 @@ const formatDate = (date: Date) =>
 const sum = (values: number[]) =>
   roundToCents(values.reduce((acc, value) => acc + value, 0));
 
-const memberName = (share: MemberClosureShare) =>
-  [share.firstname, share.lastname].filter(Boolean).join(' ').trim() ||
-  `Membre ${share.memberId}`;
+const fullName = (
+  person: { firstname?: string; lastname?: string } | null | undefined,
+  id?: number,
+) =>
+  [person?.firstname, person?.lastname].filter(Boolean).join(' ').trim() ||
+  (id ? `Membre ${id}` : 'Membre');
+
+/** Les périodes sont enregistrées en UTC, sans heure. */
+const formatPeriod = (date: Date, loopPeriod: LoopPeriod) =>
+  new Intl.DateTimeFormat('fr-FR', {
+    ...(loopPeriod === 'MONTHLY'
+      ? { month: 'long', year: 'numeric' }
+      : { day: '2-digit', month: '2-digit', year: 'numeric' }),
+    timeZone: 'UTC',
+  }).format(new Date(date));
+
+/** Solde d'une année passée, saisi comme un versement (« Report solde 2025 »). */
+const isCarryOver = (deposit: Deposit) =>
+  /^\s*report\b/i.test(deposit.reasons ?? '');
+
+interface Pot {
+  period: Date;
+  name: string;
+  amount: number;
+  recorded: boolean;
+}
+
+/**
+ * Pots remis avant que l'app ne les note : un solde de départ négatif les a
+ * déjà retirés de la caisse. Ils sont retrouvés par l'ordre de passage et les
+ * cotisations de la période, dans la limite de ce qui a été retiré.
+ */
+function unrecordedPots(input: ClosureReportInput): Pot[] {
+  const { partOrders, distributions, deposits, loopPeriod } = input;
+  const key = (date: Date) => periodKey(date, loopPeriod);
+  let left = -(input.openingBalance ?? 0);
+  const pots: Pot[] = [];
+  const orders = [...partOrders].sort(
+    (a, b) => +new Date(a.period) - +new Date(b.period) || a.order - b.order,
+  );
+  for (const order of orders) {
+    const period = key(order.period);
+    const recipientId = order.member?.id ?? order.memberId;
+    if (
+      distributions.some(
+        (d) => d.recipient?.id === recipientId && key(d.period) === period,
+      )
+    ) {
+      continue;
+    }
+    const collected = sum(
+      deposits
+        .filter(
+          (d) =>
+            d.status === StatusDeposit.APPROVED &&
+            isContribution(d) &&
+            key(d.creationDate) === period,
+        )
+        .map((d) => d.amount - fundOf(d)),
+    );
+    const sharing = orders.filter((o) => key(o.period) === period).length;
+    const amount = roundToCents(collected / sharing);
+    if (amount <= 0) continue;
+    if (amount > left) break;
+    left = roundToCents(left - amount);
+    pots.push({
+      period: order.period,
+      name: fullName(order.member, recipientId),
+      amount,
+      recorded: false,
+    });
+  }
+  return pots;
+}
 
 export function buildClosureReport(input: ClosureReportInput): ClosureReport {
   const { snapshot, deposits, distributions, closedAt } = input;
@@ -65,16 +147,33 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
 
   const approved = deposits.filter((d) => d.status === StatusDeposit.APPROVED);
   const pending = deposits.filter((d) => d.status === StatusDeposit.PENDING);
-  const paid = sum(approved.map((d) => d.amount));
+  const payments = approved.filter((d) => !isCarryOver(d));
+  const carryOver = sum(approved.filter(isCarryOver).map((d) => d.amount));
+  const paid = sum(payments.map((d) => d.amount));
   const fund = sum(approved.map((d) => fundOf(d)));
-  const pots = sum(distributions.map((d) => d.amount));
-  const opening = input.openingBalance ?? 0;
+  const estimated = unrecordedPots(input);
+  const pots = [
+    ...estimated,
+    ...distributions.map((d) => ({
+      period: d.period,
+      name: fullName(d.recipient, d.recipient?.id),
+      amount: d.amount,
+      recorded: true,
+    })),
+  ].sort((a, b) => +new Date(a.period) - +new Date(b.period));
+  const potsTotal = sum(pots.map((pot) => pot.amount));
+  // Les pots retrouvés sont affichés à part : ne pas les retirer deux fois.
+  const opening = sum([
+    input.openingBalance ?? 0,
+    carryOver,
+    ...estimated.map((pot) => pot.amount),
+  ]);
   const final = snapshot.remainingBalance;
-  const other = roundToCents(final - (opening + paid - pots));
+  const other = roundToCents(final - (opening + paid - potsTotal));
 
   const facts: Row[] = [];
-  if (approved.length) {
-    const first = Math.min(...approved.map((d) => +new Date(d.creationDate)));
+  if (payments.length) {
+    const first = Math.min(...payments.map((d) => +new Date(d.creationDate)));
     facts.push(['Premier versement', formatDate(new Date(first))]);
   }
   facts.push(
@@ -87,12 +186,12 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
   if (opening > 0) {
     balance.push(['Solde de départ', amount(opening)]);
   } else if (opening < 0) {
-    // Des sorties d'avant le suivi dans l'app, nettes du solde reporté.
+    // Des sorties d'avant le suivi dans l'app que rien ne permet de détailler.
     balance.push(["Solde de départ et sorties hors de l'app", amount(opening)]);
   }
   balance.push(['Versements validés', amount(paid)]);
-  if (pots) {
-    balance.push([`Pots remis (${distributions.length})`, amount(-pots)]);
+  if (pots.length) {
+    balance.push([`Pots remis (${pots.length})`, amount(-potsTotal)]);
   }
   if (other) {
     balance.push(['Autres mouvements', amount(other)]);
@@ -106,6 +205,13 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
   );
   const gains = sum(shares.map((share) => share.gainAmount ?? 0));
   const isLoss = gains < 0;
+  // Les soldes reportés sont déjà dans le solde de départ.
+  const paidBy = (share: MemberClosureShare) =>
+    sum(
+      payments
+        .filter((d) => d.author?.id === share.memberId)
+        .map((d) => d.amount),
+    );
   const percent = (share: MemberClosureShare) =>
     `${formatNumber(share.sharePercent, 2)} %`;
   const members = bySeniority
@@ -120,8 +226,8 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
           'Lui revient',
         ],
         rows: shares.map((share) => [
-          memberName(share),
-          amount(share.totalDeposits),
+          fullName(share, share.memberId),
+          amount(paidBy(share)),
           amount(share.capital ?? 0),
           String(share.seniorityYears ?? 1),
           percent(share),
@@ -132,20 +238,23 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     : {
         header: ['Membre', 'Versé', 'Part', 'Lui revient'],
         rows: shares.map((share) => [
-          memberName(share),
-          amount(share.totalDeposits),
+          fullName(share, share.memberId),
+          amount(paidBy(share)),
           percent(share),
           amount(share.shareAmount),
         ]),
       };
 
   const notes: string[] = [];
+  if (estimated.length) {
+    notes.push(
+      "* Remis avant le suivi des pots dans l'app : bénéficiaire d'après l'ordre de passage, montant d'après les cotisations de la période.",
+    );
+  }
   if (fund) {
     notes.push(`Dont fonds dans les versements : ${amount(fund)}.`);
   }
-  const fromOthers = roundToCents(
-    paid - sum(shares.map((share) => share.totalDeposits)),
-  );
+  const fromOthers = roundToCents(paid - sum(shares.map(paidBy)));
   if (fromOthers) {
     notes.push(`Dont versements d'anciens membres : ${amount(fromOthers)}.`);
   }
@@ -162,7 +271,7 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
   notes.push(
     bySeniority
       ? `Chacun récupère son argent, ${isLoss ? 'moins sa part des pertes' : 'plus sa part des gains'}. Cette part dépend de son argent multiplié par ses années d'ancienneté.`
-      : 'Le solde est partagé selon ce que chacun a versé.',
+      : `Le solde est partagé selon ce que chacun a versé${carryOver ? ', soldes reportés compris' : ''}.`,
   );
 
   return {
@@ -171,6 +280,18 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     facts,
     balance,
     finalBalance: ['Solde à la clôture', amount(final)],
+    pots: {
+      header: [
+        input.loopPeriod === 'MONTHLY' ? 'Mois' : 'Période',
+        'Remis à',
+        'Montant',
+      ],
+      rows: pots.map((pot) => [
+        formatPeriod(pot.period, input.loopPeriod),
+        pot.name + (pot.recorded ? '' : ' *'),
+        amount(pot.amount),
+      ]),
+    },
     members,
     notes,
   };
@@ -186,6 +307,16 @@ export function closureReportText(report: ClosureReport): string {
     ['CAISSE', ...[...report.balance, report.finalBalance].map(line)].join(
       '\n',
     ),
+    ...(report.pots.rows.length
+      ? [
+          [
+            'POTS REMIS',
+            ...report.pots.rows.map(
+              ([period, name, value]) => `${period} : ${name}, ${value}`,
+            ),
+          ].join('\n'),
+        ]
+      : []),
     'PAR MEMBRE',
     ...rows.map((row) =>
       [
@@ -206,7 +337,7 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4',
-      margin: 48,
+      margin: 40,
       info: { Title: `${report.title} - ${report.tontineTitle}` },
     });
     const chunks: Buffer[] = [];
@@ -231,7 +362,9 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
       }
     };
     const heading = (text: string) => {
-      doc.moveDown(1);
+      // Jamais un titre seul en bas de page.
+      if (doc.y + 90 > bottom()) doc.addPage();
+      doc.y += 14;
       doc.font('Helvetica-Bold').fontSize(13).fillColor(GREEN);
       doc.text(text, left, doc.y, { width });
       doc.moveDown(0.5);
@@ -250,44 +383,59 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
     doc.font('Helvetica-Bold').fontSize(12);
     rowsOf([report.finalBalance]);
 
-    heading('Par membre');
-    const { header, rows } = report.members;
-    const nameWidth = width * (header.length > 4 ? 0.22 : 0.4);
-    const cellWidth = (width - nameWidth) / (header.length - 1);
-    const tableRow = (cells: string[], bold: boolean) => {
-      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
-      const cell = (i: number) => (i === 0 ? nameWidth : cellWidth) - 6;
-      const height = Math.max(
-        ...cells.map((text, i) => doc.heightOfString(text, { width: cell(i) })),
-      );
-      if (doc.y + height + 10 > bottom()) {
-        doc.addPage();
-        if (!bold) tableRow(header, true);
-      }
-      const y = doc.y + 5;
-      doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
-      doc.fillColor(bold ? MUTED : TEXT);
-      cells.forEach((text, i) => {
-        const x = i === 0 ? left : left + nameWidth + (i - 1) * cellWidth + 6;
-        doc.text(text, x, y, {
-          width: cell(i),
-          align: i === 0 ? 'left' : 'right',
+    const table = ({ header, rows }: Table, widths: number[]) => {
+      const tableRow = (cells: string[], bold: boolean) => {
+        const font = () =>
+          doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
+        font();
+        const height = Math.max(
+          ...cells.map((text, i) =>
+            doc.heightOfString(text, { width: widths[i] - 6 }),
+          ),
+        );
+        if (doc.y + height + 6 > bottom()) {
+          doc.addPage();
+          if (!bold) tableRow(header, true);
+        }
+        const y = doc.y + 3;
+        font().fillColor(bold ? MUTED : TEXT);
+        let x = left;
+        cells.forEach((text, i) => {
+          doc.text(text, i === 0 ? x : x + 6, y, {
+            width: widths[i] - 6,
+            align: i === 0 || header[i] === 'Remis à' ? 'left' : 'right',
+          });
+          x += widths[i];
         });
-      });
-      doc.y = y + height + 5;
-      doc
-        .moveTo(left, doc.y)
-        .lineTo(left + width, doc.y)
-        .lineWidth(0.5)
-        .strokeColor(BORDER)
-        .stroke();
+        doc.y = y + height + 3;
+        doc
+          .moveTo(left, doc.y)
+          .lineTo(left + width, doc.y)
+          .lineWidth(0.5)
+          .strokeColor(BORDER)
+          .stroke();
+      };
+      tableRow(header, true);
+      rows.forEach((row) => tableRow(row, false));
     };
-    tableRow(header, true);
-    rows.forEach((row) => tableRow(row, false));
+
+    if (report.pots.rows.length) {
+      heading('Pots remis');
+      table(report.pots, [width * 0.3, width * 0.4, width * 0.3]);
+    }
+
+    heading('Par membre');
+    const count = report.members.header.length;
+    const nameWidth = width * (count > 4 ? 0.22 : 0.4);
+    table(report.members, [
+      nameWidth,
+      ...Array(count - 1).fill((width - nameWidth) / (count - 1)),
+    ]);
 
     doc.moveDown(1.2);
     doc.font('Helvetica').fontSize(9.5).fillColor(MUTED);
     report.notes.forEach((note) => {
+      if (doc.y + doc.heightOfString(note, { width }) > bottom()) doc.addPage();
       doc.text(note, left, doc.y, { width });
       doc.moveDown(0.4);
     });

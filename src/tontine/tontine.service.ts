@@ -356,7 +356,12 @@ export class TontineService {
       deposits: await this.getDepositsForTontine(tontine.cashFlow.id),
       distributions: await this.dataSource
         .getRepository(PotDistribution)
-        .find({ where: { cashFlow: { id: tontine.cashFlow.id } } }),
+        .find({
+          where: { cashFlow: { id: tontine.cashFlow.id } },
+          relations: ['recipient'],
+        }),
+      partOrders: tontine.config?.partOrders ?? [],
+      loopPeriod: tontine.config?.loopPeriod,
       snapshot,
     });
 
