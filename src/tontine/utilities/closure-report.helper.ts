@@ -297,8 +297,14 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     );
   }
   if (bySeniority && gains) {
+    const capital = sum(shares.map((share) => share.capital ?? 0));
+    const gap = amount(Math.abs(gains));
     notes.push(
-      `${isLoss ? 'Perte totale à partager' : 'Gain total à partager'} : ${amount(Math.abs(gains))}.`,
+      `${isLoss ? 'Perte totale à partager' : 'Gain total à partager'} : ${gap}.`,
+      // L'app connaît l'écart, pas sa raison : ne pas l'inventer.
+      isLoss
+        ? `D'où vient la perte : l'argent des membres fait ${amount(capital)} au total, mais la caisse ne contient que ${amount(final)}. Les ${gap} manquants ont quitté la caisse sans être retirés de l'argent d'un membre, par exemple quand une personne partie a repris plus que ce qui lui revenait.`
+        : `D'où vient le gain : l'argent des membres fait ${amount(capital)} au total, et la caisse contient ${amount(final)}. Les ${gap} en plus n'appartiennent à personne en particulier, par exemple des sanctions ou des intérêts.`,
     );
   }
   notes.push(

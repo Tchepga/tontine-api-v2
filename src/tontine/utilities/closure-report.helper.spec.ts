@@ -201,6 +201,9 @@ describe('rapport de clôture', () => {
     });
     expect(report.members.header).toContain('Part des pertes');
     expect(report.notes).toContain('Perte totale à partager : 60,00 €.');
+    expect(report.notes.join()).toContain(
+      "l'argent des membres fait 960,00 € au total, mais la caisse ne contient que 900,00 €. Les 60,00 € manquants",
+    );
     expect(closureReportText(report)).toContain('• Perte : -50,00 €');
     expect(report.balance[0][0]).toContain("hors de l'app");
   });
