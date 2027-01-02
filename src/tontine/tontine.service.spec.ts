@@ -1,5 +1,9 @@
 import { MemberSeniority } from './entities/member-seniority.entity';
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
+import * as fs from 'fs';
+import { PotDistribution } from './entities/pot-distribution.entity';
+import { RapportMeeting } from './entities/rapport-meeting.entity';
 import { Test, TestingModule } from '@nestjs/testing';
 import { DataSource } from 'typeorm';
 import { NotificationService } from 'src/notification/notification.service';
@@ -343,12 +347,80 @@ describe('TontineService', () => {
   /** Aucune ancienneté enregistrée : les parts suivent les versements. */
   const mockRepositoriesWithoutSeniority = (repository: unknown) =>
     mockDataSource.getRepository.mockImplementation((entity: unknown) =>
-      entity === MemberSeniority
+      [MemberSeniority, PotDistribution].includes(entity as never)
         ? { find: jest.fn().mockResolvedValue([]) }
         : repository,
     );
 
   describe('closeTontine', () => {
+    let writeFile: jest.SpyInstance;
+    const update = jest.fn();
+    beforeEach(() => {
+      update.mockResolvedValue({ affected: 1 });
+      jest.spyOn(fs.promises, 'mkdir').mockResolvedValue(undefined);
+      writeFile = jest.spyOn(fs.promises, 'writeFile').mockResolvedValue();
+      mockMemberService.findByUsername.mockResolvedValue({
+        id: 1,
+        firstname: 'Alice',
+        lastname: 'A',
+      });
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    const openTontine = () => ({
+      id: 1,
+      title: 'Amis',
+      status: TontineStatus.ACTIVE,
+      cashFlow: { id: 10, amount: 0, currency: 'EUR', dividendes: 0 },
+      members: [{ id: 1, firstname: 'Alice', lastname: 'A' }],
+    });
+    const mockSave = () => {
+      const save = jest.fn(async (entity) => entity);
+      mockRepositoriesWithoutSeniority({
+        find: jest.fn().mockResolvedValue([]),
+        createQueryBuilder: jest.fn().mockReturnValue(mockQueryBuilder),
+        save,
+        update,
+      });
+      return save;
+    };
+
+    it('range un rapport avec son PDF, et répond comme une tontine', async () => {
+      mockQueryBuilder.getOne.mockResolvedValue(openTontine());
+      const save = mockSave();
+      const result = await service.closeTontine(1, 'alice');
+      const [[rapport]] = save.mock.calls;
+      expect(rapport).toBeInstanceOf(RapportMeeting);
+      expect(rapport).toMatchObject({
+        title: 'Rapport de clôture',
+        author: { id: 1 },
+        createdAt: result.closedAt,
+      });
+      expect(rapport.attachmentFilename).toMatch(/^\d+-rapport-de-cloture.pdf$/);
+      const pdf: Buffer = writeFile.mock.calls[0][1];
+      expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+      expect(result).toMatchObject({ id: 1, status: TontineStatus.CLOSED });
+    });
+
+    it('clôture quand même si le PDF ne peut pas être enregistré', async () => {
+      mockQueryBuilder.getOne.mockResolvedValue(openTontine());
+      const save = mockSave();
+      writeFile.mockRejectedValue(new Error('ENOSPC'));
+      jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      await service.closeTontine(1, 'alice');
+      expect(save.mock.calls[0][0].attachmentFilename).toBeUndefined();
+    });
+
+    it('ne crée pas de second rapport si une autre demande a déjà clôturé', async () => {
+      mockQueryBuilder.getOne.mockResolvedValue(openTontine());
+      const save = mockSave();
+      update.mockResolvedValue({ affected: 0 });
+      await expect(service.closeTontine(1, 'alice')).rejects.toMatchObject({
+        response: { errorCode: ErrorCode.TONTINE_ALREADY_CLOSED },
+      });
+      expect(save).not.toHaveBeenCalled();
+    });
+
     it('should close an active tontine and snapshot member shares', async () => {
       const mockTontine = {
         id: 1,
@@ -368,22 +440,25 @@ describe('TontineService', () => {
           {
             status: StatusDeposit.APPROVED,
             amount: 2000,
+            creationDate: new Date('2026-01-05'),
             author: { id: 1 },
           },
           {
             status: StatusDeposit.APPROVED,
             amount: 1000,
+            creationDate: new Date('2026-01-05'),
             author: { id: 2 },
           },
         ]),
         findOne: jest.fn(),
         save: jest.fn().mockImplementation((entity) => entity),
+        update,
         remove: jest.fn(),
         delete: jest.fn(),
         createQueryBuilder: jest.fn().mockReturnValue(mockQueryBuilder),
       });
 
-      const result = await service.closeTontine(1);
+      const result = await service.closeTontine(1, 'alice');
 
       expect(result.tontine.status).toBe(TontineStatus.CLOSED);
       expect(result.closureSummary.remainingBalance).toBe(3000);
@@ -398,7 +473,7 @@ describe('TontineService', () => {
         status: TontineStatus.CLOSED,
       });
 
-      await expect(service.closeTontine(1)).rejects.toMatchObject({
+      await expect(service.closeTontine(1, 'alice')).rejects.toMatchObject({
         response: { errorCode: ErrorCode.TONTINE_ALREADY_CLOSED },
       });
     });

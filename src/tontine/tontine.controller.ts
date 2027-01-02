@@ -10,9 +10,11 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import type { FastifyReply } from 'fastify';
 import * as fs from 'fs';
 import { basename } from 'path';
 import { AuthentificationService } from 'src/authentification/authentification.service';
@@ -41,6 +43,11 @@ import { Tontine } from './entities/tontine.entity';
 import { StatusDeposit } from './enum/status-deposit';
 import { MemberReportService } from './member-report.service';
 import { TontineService } from './tontine.service';
+import {
+  attachmentDisposition,
+  RAPPORT_UPLOAD_DIR,
+  saveRapportFile,
+} from './utilities/rapport-file.helper';
 import { isMemberOfTontine } from './utilities/service.helper';
 import { CreateMemberDto } from 'src/member/dto/create-member.dto';
 import { UpdateMemberRolesDto } from './dto/update-member-roles.dto';
@@ -57,7 +64,6 @@ function canManageDeposits(roles: Role[] = []): boolean {
 @TontineIdParam('id')
 @Controller('tontine')
 export class TontineController {
-  private relativePathUploadFiles = 'upload/rapports/';
   constructor(
     private readonly tontineService: TontineService,
     private readonly userService: AuthentificationService,
@@ -94,8 +100,8 @@ export class TontineController {
 
   @Post(':id/close')
   @Roles(Role.PRESIDENT)
-  closeTontine(@Param('id') id: string) {
-    return this.tontineService.closeTontine(+id);
+  closeTontine(@Param('id') id: string, @Req() req: any) {
+    return this.tontineService.closeTontine(+id, req.user.username);
   }
 
   @Get(':id/closure-summary')
@@ -303,21 +309,13 @@ export class TontineController {
     @Param('id') id: string,
     @Body() rapport: CreateMeetingRapportDto
   ) {
-    // Le nom vient du client : ne jamais le laisser désigner un autre fichier.
-    const originalName = basename(rapport.attachmentFilename ?? 'fichier');
+    const originalName = rapport.attachmentFilename ?? 'fichier';
     rapport.attachmentFilename = undefined;
     if (rapport.attachment) {
-      // Décode et sauvegarde le fichier
-      //
-      const fileName = `${Date.now()}-${originalName}`;
-      const filePath = `./${this.relativePathUploadFiles}${fileName}`;
-
-      await fs.promises.writeFile(
-        filePath,
-        Buffer.from(rapport.attachment, 'base64')
+      rapport.attachmentFilename = await saveRapportFile(
+        originalName,
+        Buffer.from(rapport.attachment, 'base64'),
       );
-
-      rapport.attachmentFilename = fileName;
     }
 
     return this.tontineService.createRapport(+id, req.user.username, rapport);
@@ -355,6 +353,7 @@ export class TontineController {
     @Param('id') id: string,
     @Param('rapportId') rapportId: string,
     @Req() req: any,
+    @Res({ passthrough: true }) res: FastifyReply,
   ) {
     const rapport = await this.tontineService.getRapport(
       +id,
@@ -365,7 +364,11 @@ export class TontineController {
       throw new NotFoundException('Rapport not found');
     }
     const file = fs.readFileSync(
-      `${this.relativePathUploadFiles}${basename(rapport.attachmentFilename)}`
+      `${RAPPORT_UPLOAD_DIR}${basename(rapport.attachmentFilename)}`
+    );
+    res.header(
+      'Content-Disposition',
+      attachmentDisposition(rapport.attachmentFilename),
     );
     return file;
   }
