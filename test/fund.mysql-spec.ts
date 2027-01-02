@@ -33,6 +33,12 @@ describe('Fonds sur MySQL', () => {
   const OPENING = -14640;
 
   const rows = (sql: string) => db.query(sql);
+  /** Annule les migrations jusqu'à celle-ci comprise, quel que soit leur nombre. */
+  const undoThrough = async (timestamp: number) => {
+    const last = async () =>
+      Number((await rows('SELECT MAX(timestamp) AS t FROM migrations'))[0].t);
+    while ((await last()) >= timestamp) await db.undoLastMigration();
+  };
   const oldColumns = () =>
     rows(
       'SELECT id, amount, currency, status, creationDate, reasons, authorId, cashFlowId FROM deposit ORDER BY id',
@@ -58,15 +64,7 @@ describe('Fonds sur MySQL', () => {
 
     // Base d'avant le fonds, la remise du pot et la désactivation.
     await db.runMigrations();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
+    await undoThrough(1798408800000);
 
     await rows(
       "INSERT INTO user (username, password, roles) VALUES ('awa', 'x', 'TONTINARD'), ('clea', 'x', 'TONTINARD')",
@@ -895,13 +893,7 @@ describe('Fonds sur MySQL', () => {
 
   it('se retire sans toucher aux montants', async () => {
     const before = [await cash(), await oldColumns()];
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
+    await undoThrough(1798822800000);
     expect([await cash(), await oldColumns()]).toEqual(before);
   });
 });
