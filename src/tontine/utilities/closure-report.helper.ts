@@ -243,6 +243,12 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
   const startCapital = roundToCents(
     capital - sum(approved.filter(isMember).map((d) => fundOf(d))),
   );
+  const fundBy = (share: MemberClosureShare) =>
+    sum(
+      approved
+        .filter((d) => d.author?.id === share.memberId)
+        .map((d) => fundOf(d)),
+    );
   // Tout l'écart date d'avant le départ : rien n'a été gagné ni perdu depuis.
   const isAdjustment =
     !!input.history && roundToCents(noted - startCapital) === gains;
@@ -261,36 +267,49 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     );
   const percent = (share: MemberClosureShare) =>
     `${formatNumber(share.sharePercent, 2)} %`;
-  const members = bySeniority
+  const nothingToShare =
+    bySeniority && shares.every((share) => !share.gainAmount);
+  const members = nothingToShare
     ? {
-        header: [
-          'Membre',
-          'Versé',
-          'Son argent',
-          'Années',
-          shareLabel,
-          gainLabel,
-          'Lui revient',
-        ],
+        header: ['Membre', 'Versé', 'Au départ', 'Fonds versé', 'Lui revient'],
         rows: shares.map((share) => [
           fullName(share, share.memberId),
           amount(paidBy(share)),
-          amount(share.capital ?? 0),
-          String(share.seniorityYears ?? 1),
-          percent(share),
-          amount(share.gainAmount ?? 0),
+          amount(roundToCents((share.capital ?? 0) - fundBy(share))),
+          amount(fundBy(share)),
           amount(share.shareAmount),
         ]),
       }
-    : {
-        header: ['Membre', 'Versé', 'Part', 'Lui revient'],
-        rows: shares.map((share) => [
-          fullName(share, share.memberId),
-          amount(paidBy(share)),
-          percent(share),
-          amount(share.shareAmount),
-        ]),
-      };
+    : bySeniority
+      ? {
+          header: [
+            'Membre',
+            'Versé',
+            'Son argent',
+            'Années',
+            shareLabel,
+            gainLabel,
+            'Lui revient',
+          ],
+          rows: shares.map((share) => [
+            fullName(share, share.memberId),
+            amount(paidBy(share)),
+            amount(share.capital ?? 0),
+            String(share.seniorityYears ?? 1),
+            percent(share),
+            amount(share.gainAmount ?? 0),
+            amount(share.shareAmount),
+          ]),
+        }
+      : {
+          header: ['Membre', 'Versé', 'Part', 'Lui revient'],
+          rows: shares.map((share) => [
+            fullName(share, share.memberId),
+            amount(paidBy(share)),
+            percent(share),
+            amount(share.shareAmount),
+          ]),
+        };
 
   const notes: string[] = [];
   if (noted !== opening) {
@@ -328,14 +347,18 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
       );
     }
   }
-  if (bySeniority) {
+  if (nothingToShare) {
+    notes.push(
+      "Chacun récupère son argent : ce qu'il avait au départ, plus le fonds qu'il a versé.",
+    );
+  } else if (bySeniority) {
     const part = isAdjustment
       ? "corrigé de sa part de l'ajustement"
       : isLoss
         ? 'moins sa part des pertes'
         : 'plus sa part des gains';
     notes.push(
-      `Chacun récupère son argent${gains ? `, ${part}. Cette part dépend de son argent multiplié par ses années d'ancienneté` : ''}.`,
+      `Chacun récupère son argent, ${part}. Cette part dépend de son argent multiplié par ses années d'ancienneté.`,
     );
   } else {
     notes.push(

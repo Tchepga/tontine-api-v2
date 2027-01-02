@@ -234,6 +234,29 @@ describe('rapport de clôture', () => {
     expect(closureReportText(build(-70, 100))).toContain('• Perte : -70,00 €');
   });
 
+  it("montre le départ et le fonds quand il n'y a rien à partager", () => {
+    const base = input();
+    const report = buildClosureReport({
+      ...base,
+      snapshot: {
+        ...base.snapshot,
+        memberShares: [
+          // -0 : reste d'une soustraction décimale.
+          share(1, 'Awa', { capital: 450, seniorityYears: 5, gainAmount: -0 }),
+          share(2, 'Cléa', { capital: 450, seniorityYears: 1, gainAmount: 0 }),
+        ],
+      },
+    });
+    expect(report.members.rows).toContainEqual([
+      'Awa',
+      '1 000,00 €',
+      '400,00 €',
+      '50,00 €',
+      '450,00 €',
+    ]);
+    expect(closureReportText(report)).not.toMatch(/perte|gain|ajustement/i);
+  });
+
   it('produit un PDF, même vide ou sur plusieurs pages', async () => {
     const base = input();
     const empty = { ...base.snapshot, memberShares: [] };
