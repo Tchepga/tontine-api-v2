@@ -100,6 +100,10 @@ export class CreateConfigTontineDto {
   @IsOptional()
   @IsBoolean()
   potDistributionEnabled?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  savingsChallengeEnabled?: boolean;
 }
 
 export class CreateTontineDto {
@@ -139,6 +143,7 @@ export function createToConfigTontineDtoToConfigTontine(
     reminderMissingDepositsEnabled,
     reminderDaysBefore,
     potDistributionEnabled,
+    savingsChallengeEnabled,
   } = createConfigTontineDto;
   const configTontine = new ConfigTontine();
   configTontine.defaultLoanRate = defaultLoanRate;
@@ -156,6 +161,7 @@ export function createToConfigTontineDtoToConfigTontine(
     reminderMissingDepositsEnabled ?? true;
   configTontine.reminderDaysBefore = reminderDaysBefore ?? 3;
   configTontine.potDistributionEnabled = potDistributionEnabled ?? false;
+  configTontine.savingsChallengeEnabled = savingsChallengeEnabled ?? false;
   return configTontine;
 }
 

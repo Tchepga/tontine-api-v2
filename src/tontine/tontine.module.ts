@@ -21,6 +21,11 @@ import { MemberSeniority } from './entities/member-seniority.entity';
 import { PotDistribution } from './entities/pot-distribution.entity';
 import { MemberReport } from './entities/member-report.entity';
 import { MemberWarningCheck } from './entities/member-warning-check.entity';
+import { SavingsChallenge } from './entities/savings-challenge.entity';
+import { SavingsChallengeParticipant } from './entities/savings-challenge-participant.entity';
+import { SavingsChallengeStep } from './entities/savings-challenge-step.entity';
+import { SavingsChallengeController } from './savings-challenge.controller';
+import { SavingsChallengeService } from './savings-challenge.service';
 import { MyReportController } from './my-report.controller';
 import { MemberReportService } from './member-report.service';
 
@@ -42,14 +47,22 @@ import { MemberReportService } from './member-report.service';
       PotDistribution,
       MemberReport,
       MemberWarningCheck,
+      SavingsChallenge,
+      SavingsChallengeParticipant,
+      SavingsChallengeStep,
     ]),
     MemberModule,
     MailModule,
   ],
-  controllers: [TontineController, MyReportController],
+  controllers: [
+    TontineController,
+    MyReportController,
+    SavingsChallengeController,
+  ],
   providers: [
     TontineService,
     MemberReportService,
+    SavingsChallengeService,
     AuthentificationService,
     NotificationService,
   ],
