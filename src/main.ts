@@ -8,6 +8,7 @@ import {
 } from '@nestjs/platform-fastify';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from '@fastify/helmet';
+import { acceptEmptyJsonBody } from './shared/utilities/empty-body.helper';
 
 function fastifyMajorVersion(): number {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -22,6 +23,8 @@ async function bootstrap() {
       bodyLimit: 10 * 1024 * 1024, // 10MB
     }),
   );
+
+  acceptEmptyJsonBody(app);
 
   // @fastify/helmet 13+ exige Fastify 5 ; Nest 10 embarque Fastify 4.
   if (fastifyMajorVersion() >= 5) {
