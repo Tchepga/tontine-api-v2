@@ -62,6 +62,7 @@ describe('Fonds sur MySQL', () => {
     await db.undoLastMigration();
     await db.undoLastMigration();
     await db.undoLastMigration();
+    await db.undoLastMigration();
 
     await rows(
       "INSERT INTO user (username, password, roles) VALUES ('awa', 'x', 'TONTINARD'), ('clea', 'x', 'TONTINARD')",
@@ -367,6 +368,18 @@ describe('Fonds sur MySQL', () => {
     expect(members[0].capital).toBeGreaterThan(200);
 
     const balance = (await cash()).amount;
+    const openingHistory = {
+      total: 300,
+      withdrawals: [{ name: 'Dia', amount: 50.5 }],
+    };
+    await service.update(1, { openingHistory });
+    expect((await service.findOne(1)).openingHistory).toEqual(openingHistory);
+    expect((await cash()).amount).toBe(balance);
+    await expect(
+      service.update(1, {
+        openingHistory: { ...openingHistory, total: 50 },
+      }),
+    ).rejects.toThrow('dépassent');
     const { closureSummary } = await service.closeTontine(1, 'awa');
     const shares = closureSummary.memberShares;
     const sum = (key: 'shareAmount' | 'sharePercent') =>
@@ -385,6 +398,7 @@ describe('Fonds sur MySQL', () => {
     expect(rapport.content.length).toBeGreaterThan(255);
     expect(rapport.content).toContain('Solde à la clôture');
     expect(rapport.content).toContain('POTS REMIS');
+    expect(rapport.content).toContain('Retrait de Dia : -50,50 €');
     // Tous les mouvements sont expliqués, sans écart.
     expect(rapport.content).not.toContain('Autres mouvements');
     expect(rapport.attachmentFilename).toMatch(/\.pdf$/);

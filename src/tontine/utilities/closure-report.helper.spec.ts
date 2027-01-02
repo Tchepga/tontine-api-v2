@@ -59,7 +59,8 @@ describe('rapport de clôture', () => {
     const report = buildClosureReport(input());
     expect(report.balance).toEqual([
       ['Solde de départ', '100,00 €'],
-      ['Versements validés', '2 000,00 €'],
+      ['Versements validés, hors fonds', '1 950,00 €'],
+      ['Fonds', '50,00 €'],
       ['Pots remis (1)', '-1 200,00 €'],
     ]);
     expect(report.pots.rows).toEqual([['janvier 2026', 'Cléa', '1 200,00 €']]);
@@ -69,7 +70,7 @@ describe('rapport de clôture', () => {
     expect(report.finalBalance[1]).toBe('900,00 €');
     // 23h30 UTC : déjà le lendemain pour les membres.
     expect(report.facts).toContainEqual(['Clôturée le', '02/01/2027']);
-    expect(report.notes[0]).toBe('Dont fonds dans les versements : 50,00 €.');
+    expect(report.history).toEqual([]);
     expect(report.members.header).toHaveLength(4);
   });
 
@@ -87,6 +88,13 @@ describe('rapport de clôture', () => {
       const report = buildClosureReport({
         ...base,
         openingBalance: -13236.8,
+        history: {
+          total: 3000,
+          withdrawals: [
+            { name: 'Dia', amount: 700.56 },
+            { name: 'Éli', amount: 61 },
+          ],
+        },
         deposits: [
           deposit(1, 2275.24, {
             reasons: 'Report solde 2025 — P0',
@@ -113,10 +121,18 @@ describe('rapport de clôture', () => {
           remainingBalance: lastRecorded ? 3678.44 : 4878.44,
         },
       });
+      // Même départ que la caisse : rien à signaler, rien retiré deux fois.
+      expect(report.history).toEqual([
+        ['Total avant les retraits', '3 000,00 €'],
+        ['Retrait de Dia', '-700,56 €'],
+        ["Retrait d'Éli", '-61,00 €'],
+        ['Départ', '2 238,44 €'],
+      ]);
       const count = lastRecorded ? 12 : 11;
       expect(report.balance).toEqual([
         ['Solde de départ', '2 238,44 €'],
-        ['Versements validés', '15 840,00 €'],
+        ['Versements validés, hors fonds', '14 400,00 €'],
+        ['Fonds', '1 440,00 €'],
         [
           `Pots remis (${count})`,
           `-${count === 12 ? '14 400' : '13 200'},00 €`,
@@ -141,6 +157,14 @@ describe('rapport de clôture', () => {
       expect(report.facts[0]).toEqual(['Premier versement', '01/01/2026']);
     },
   );
+
+  it('signale un départ noté différent de celui de la caisse', () => {
+    const report = buildClosureReport(
+      input({ history: { total: 150, withdrawals: [] } }),
+    );
+    expect(report.notes[0]).toContain('Le départ noté (150,00 €)');
+    expect(report.finalBalance[1]).toBe('900,00 €');
+  });
 
   it("signale un écart, les versements en attente et d'anciens membres", () => {
     const base = input();

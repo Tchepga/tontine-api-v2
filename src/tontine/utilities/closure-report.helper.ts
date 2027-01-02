@@ -1,4 +1,5 @@
 import * as PDFDocument from 'pdfkit';
+import { OpeningHistoryDto } from '../dto/opening-history.dto';
 import { Deposit } from '../entities/deposit.entity';
 import { PotDistribution } from '../entities/pot-distribution.entity';
 import { StatusDeposit } from '../enum/status-deposit';
@@ -11,6 +12,8 @@ export interface ClosureReportInput {
   closedAt: Date;
   closedBy: string;
   openingBalance: number;
+  /** Retraits d'avant le départ : pour mémoire, déjà hors du solde. */
+  history?: OpeningHistoryDto | null;
   deposits: Deposit[];
   /** Avec leur bénéficiaire. */
   distributions: PotDistribution[];
@@ -32,6 +35,8 @@ export interface ClosureReport {
   tontineTitle: string;
   /** Dates et auteur de la clôture. */
   facts: Row[];
+  /** Du total d'avant les retraits au solde de départ, si le bureau l'a noté. */
+  history: Row[];
   /** Du solde de départ au solde final : les montants s'additionnent. */
   balance: Row[];
   finalBalance: Row;
@@ -72,6 +77,10 @@ const fullName = (
 ) =>
   [person?.firstname, person?.lastname].filter(Boolean).join(' ').trim() ||
   (id ? `Membre ${id}` : 'Membre');
+
+/** « Retrait de Kat », « Retrait d'Albert ». */
+const withdrawalLabel = (name: string) =>
+  `Retrait ${/^[aeiouyàâéèêëîïôöûü]/i.test(name) ? "d'" : 'de '}${name}`;
 
 /** Les périodes sont enregistrées en UTC, sans heure. */
 const formatPeriod = (date: Date, loopPeriod: LoopPeriod) =>
@@ -189,12 +198,34 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     // Des sorties d'avant le suivi dans l'app que rien ne permet de détailler.
     balance.push(["Solde de départ et sorties hors de l'app", amount(opening)]);
   }
-  balance.push(['Versements validés', amount(paid)]);
+  if (fund) {
+    balance.push(
+      ['Versements validés, hors fonds', amount(roundToCents(paid - fund))],
+      ['Fonds', amount(fund)],
+    );
+  } else {
+    balance.push(['Versements validés', amount(paid)]);
+  }
   if (pots.length) {
     balance.push([`Pots remis (${pots.length})`, amount(-potsTotal)]);
   }
   if (other) {
     balance.push(['Autres mouvements', amount(other)]);
+  }
+
+  const history: Row[] = [];
+  let noted = opening;
+  if (input.history) {
+    const { total, withdrawals } = input.history;
+    noted = sum([total, ...withdrawals.map((w) => -w.amount)]);
+    history.push(
+      ['Total avant les retraits', amount(total)],
+      ...withdrawals.map((w): Row => [
+        withdrawalLabel(w.name),
+        amount(-w.amount),
+      ]),
+      ['Départ', amount(noted)],
+    );
   }
 
   const bySeniority = snapshot.memberShares.some(
@@ -246,13 +277,15 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
       };
 
   const notes: string[] = [];
+  if (noted !== opening) {
+    notes.push(
+      `Le départ noté (${amount(noted)}) ne correspond pas au solde de départ de la caisse (${amount(opening)}).`,
+    );
+  }
   if (estimated.length) {
     notes.push(
       "* Remis avant le suivi des pots dans l'app : bénéficiaire d'après l'ordre de passage, montant d'après les cotisations de la période.",
     );
-  }
-  if (fund) {
-    notes.push(`Dont fonds dans les versements : ${amount(fund)}.`);
   }
   const fromOthers = roundToCents(paid - sum(shares.map(paidBy)));
   if (fromOthers) {
@@ -278,6 +311,7 @@ export function buildClosureReport(input: ClosureReportInput): ClosureReport {
     title: 'Rapport de clôture',
     tontineTitle: input.tontineTitle,
     facts,
+    history,
     balance,
     finalBalance: ['Solde à la clôture', amount(final)],
     pots: {
@@ -304,6 +338,9 @@ export function closureReportText(report: ClosureReport): string {
   return [
     report.tontineTitle,
     report.facts.map(line).join('\n'),
+    ...(report.history.length
+      ? [['AVANT LE DÉPART', ...report.history.map(line)].join('\n')]
+      : []),
     ['CAISSE', ...[...report.balance, report.finalBalance].map(line)].join(
       '\n',
     ),
@@ -378,6 +415,13 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
     doc.font('Helvetica').fontSize(10.5);
     rowsOf(report.facts);
 
+    if (report.history.length) {
+      heading('Avant le départ');
+      rowsOf(report.history.slice(0, -1));
+      doc.font('Helvetica-Bold');
+      rowsOf(report.history.slice(-1));
+    }
+
     heading('Caisse');
     rowsOf(report.balance);
     doc.font('Helvetica-Bold').fontSize(12);
@@ -424,6 +468,10 @@ export function closureReportPdf(report: ClosureReport): Promise<Buffer> {
       table(report.pots, [width * 0.3, width * 0.4, width * 0.3]);
     }
 
+    // Un tableau qui tient sur une page n'est pas coupé en deux.
+    const needed = 80 + report.members.rows.length * 18;
+    const page = bottom() - doc.page.margins.top;
+    if (doc.y + needed > bottom() && needed <= page) doc.addPage();
     heading('Par membre');
     const count = report.members.header.length;
     const nameWidth = width * (count > 4 ? 0.22 : 0.4);

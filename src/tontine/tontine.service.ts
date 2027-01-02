@@ -353,6 +353,7 @@ export class TontineService {
       closedAt,
       closedBy: `${author.firstname ?? ''} ${author.lastname ?? ''}`.trim(),
       openingBalance: tontine.cashFlow.openingBalance,
+      history: tontine.openingHistory,
       deposits: await this.getDepositsForTontine(tontine.cashFlow.id),
       distributions: await this.dataSource
         .getRepository(PotDistribution)
@@ -810,6 +811,15 @@ export class TontineService {
         id,
       );
       updateTontineDto.title = updateTontineDto.title.trim();
+    }
+
+    const history = updateTontineDto.openingHistory;
+    const withdrawn = (history?.withdrawals ?? []).reduce(
+      (acc, { amount }) => acc + amount,
+      0,
+    );
+    if (history && roundToCents(withdrawn) > history.total) {
+      throw new BadRequestException('Les retraits dépassent le total.');
     }
 
     return this.dataSource.getRepository(Tontine).save({

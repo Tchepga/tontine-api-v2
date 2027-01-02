@@ -20,6 +20,7 @@ import { Sanction } from './sanction.entity';
 import { MemberRole } from './member-role.entity';
 import { Notification } from 'src/notification/entities/notification.entity';
 import { TontineStatus } from '../enum/tontine-status';
+import { OpeningHistoryDto } from '../dto/opening-history.dto';
 import { ClosureSnapshot } from '../types/closure-snapshot';
 
 @Entity()
@@ -82,6 +83,10 @@ export class Tontine extends BasicEntity {
 
   @Column({ type: 'json', nullable: true })
   closureSnapshot: ClosureSnapshot;
+
+  /** Ce qui a été rendu avant le départ, pour mémoire. */
+  @Column({ type: 'json', nullable: true })
+  openingHistory: OpeningHistoryDto | null;
 
   @Column({ type: 'datetime', nullable: true })
   deactivatedAt: Date;
